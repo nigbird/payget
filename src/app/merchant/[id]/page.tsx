@@ -1205,9 +1205,9 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                     htmlFor="yagout"
                     className="flex flex-col items-center justify-center rounded-xl border-2 border-slate-100 bg-white p-2.5 hover:bg-slate-50 peer-data-[state=checked]:border-amber-600 has-data-[state=checked]:border-amber-600 cursor-pointer transition-all min-h-[80px]"
                   >
-                    <span className="flex items-center justify-center w-10 h-10 rounded-lg bg-slate-50 border border-slate-200">
-                      <Wallet className="h-5 w-5 text-slate-600" />
-                    </span>
+                    <div className="w-10 h-10 flex items-center justify-center">
+                      <img src="/yagout.png" alt="YagoutPay" className="w-full h-full object-contain" />
+                    </div>
                     <span className="mt-1 text-[10px] font-medium text-slate-700">YagoutPay</span>
                   </Label>
                   <div className="absolute top-1.5 right-1.5 peer-data-[state=checked]:opacity-100 opacity-0 transition-opacity">
@@ -1913,9 +1913,6 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
           onEscapeKeyDown={preventLockedModalDismiss}
         >
           <DialogHeader className="text-center p-5 border-b border-slate-50 shrink-0">
-            <div className="mx-auto w-10 h-10 bg-slate-50 rounded-full flex items-center justify-center mb-2">
-              <Wallet className="w-5 h-5 text-slate-600" />
-            </div>
             <DialogTitle className="text-lg font-bold text-slate-800 leading-none">Request payment</DialogTitle>
             <DialogDescription className="text-slate-500 text-[11px] mt-1.5">
               {lastMode === "push"

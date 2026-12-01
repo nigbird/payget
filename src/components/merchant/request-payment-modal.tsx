@@ -653,9 +653,6 @@ export function RequestPaymentModal({
         >
           <div className="mx-auto mb-1 mt-1 h-1 w-10 shrink-0 rounded-full bg-slate-200" />
           <SheetHeader className="text-center px-4 pb-2 border-b border-slate-50 shrink-0">
-            <div className="mx-auto w-8 h-8 bg-slate-50 rounded-full flex items-center justify-center mb-1.5">
-              <Wallet className="w-4 h-4 text-slate-600" />
-            </div>
             <SheetTitle className="text-base font-bold text-slate-800 leading-tight">Request payment</SheetTitle>
             <SheetDescription className="text-slate-500 text-[10px] mt-1 leading-tight">
               USSD PIN prompt will be sent instantly
@@ -675,9 +672,6 @@ export function RequestPaymentModal({
         onEscapeKeyDown={preventLockedModalDismiss}
       >
         <DialogHeader className="text-center p-5 border-b border-slate-50 shrink-0">
-          <div className="mx-auto w-10 h-10 bg-slate-50 rounded-full flex items-center justify-center mb-2">
-            <Wallet className="w-5 h-5 text-slate-600" />
-          </div>
           <DialogTitle className="text-lg font-bold text-slate-800 leading-none">Request payment</DialogTitle>
           <DialogDescription className="text-slate-500 text-[11px] mt-1.5">
             USSD PIN prompt will be sent instantly
