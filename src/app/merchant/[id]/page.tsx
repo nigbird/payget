@@ -746,14 +746,14 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
       return
     }
 
-    // Yagout marks email_id mandatory alongside mobile_no, so catch a missing
-    // or malformed address here rather than letting the gateway reject it.
+    // Email is optional for Yagout — the server fills a default when it is
+    // blank — but a malformed one would be rejected, so catch it here.
     const yagoutEmail = requestForm.customerEmail.trim()
-    if (requestForm.method === "YAGOUT" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(yagoutEmail)) {
+    if (requestForm.method === "YAGOUT" && yagoutEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(yagoutEmail)) {
       toast({
         variant: "destructive",
-        title: "Customer Email Required",
-        description: "YagoutPay needs a valid customer email address as well as a phone number.",
+        title: "Invalid Email",
+        description: "Enter a valid customer email address, or leave it blank.",
       })
       return
     }
@@ -787,7 +787,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         timestamp,
         method: requestForm.method,
         payerPhone: phone,
-        ...(requestForm.method === "YAGOUT" ? { customerEmail: yagoutEmail } : {}),
+        ...(requestForm.method === "YAGOUT" && yagoutEmail ? { customerEmail: yagoutEmail } : {}),
         items:
           cart.length > 0
             ? cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty }))
@@ -1242,7 +1242,9 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
 
             {isYagout && (
               <div className="stack-y-1.5">
-                <Label htmlFor="yagoutEmail" className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Customer Email</Label>
+                <Label htmlFor="yagoutEmail" className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Customer Email <span className="font-medium normal-case tracking-normal text-slate-400">(optional)</span>
+                </Label>
                 <div className="relative group transition-all duration-200">
                   <Mail className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-slate-600 transition-colors" />
                   <Input
@@ -1252,14 +1254,13 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                     autoComplete="email"
                     placeholder="customer@example.com"
                     className="h-10 rounded-lg border-slate-200 bg-white pl-9 text-sm focus-visible:ring-slate-200 focus-visible:border-slate-300 transition-all shadow-xs"
-                    required
                     disabled={isFormLocked}
                     value={requestForm.customerEmail}
                     onChange={(e) => setRequestForm({ ...requestForm, customerEmail: e.target.value })}
                   />
                 </div>
                 <p className="text-[9px] text-slate-400 leading-tight">
-                  YagoutPay requires both an email and a phone number.
+                  Leave blank if the customer has no email.
                 </p>
               </div>
             )}

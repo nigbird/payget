@@ -151,6 +151,19 @@ export async function resolveYagoutKeyByTrialDecrypt(
 }
 
 /**
+ * Yagout marks email_id mandatory, but the merchant often has no address for a
+ * walk-in payer and the gateway never emails it anyway. When the merchant
+ * leaves it blank we send a platform-owned placeholder from the environment
+ * rather than forcing them to invent one. Returns null only when neither is
+ * available, which the caller reports as a configuration problem.
+ */
+export function resolveYagoutCustomerEmail(provided: string | null | undefined): string | null {
+  const fromMerchant = provided?.trim()
+  if (fromMerchant) return fromMerchant
+  return process.env.YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL?.trim() || null
+}
+
+/**
  * Yagout restricts return URLs to letters, digits, "/" and "_" (document page
  * 5), so they cannot carry a query string and cannot carry the opaque token the
  * card rail appends. Both outcomes therefore post to fixed paths and are

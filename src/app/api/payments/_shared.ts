@@ -21,7 +21,7 @@ export const PaymentInitiateSchema = z
     serviceDescription: z.string().min(1),
     timestamp: z.string().min(1),
     method: z.enum(["BANK", "TELEBIRR", "MPGS", "YAGOUT"]).default("BANK"),
-    /** Where the MPGS payment link is emailed. Required for MPGS and YAGOUT. */
+    /** Where the MPGS payment link is emailed. Required for MPGS, optional for YAGOUT. */
     customerEmail: z.string().email().optional(),
     /** MPGS only: also email the generated link to customerEmail. */
     sendEmail: z.boolean().optional(),
@@ -54,18 +54,10 @@ export const PaymentInitiateSchema = z
       return
     }
 
-    // Yagout is also hosted, but its request format marks both email_id and
-    // mobile_no mandatory, so unlike MPGS it needs the pair. Rejecting here
-    // gives a named field back to the caller; the gateway would only say the
-    // whole request was malformed.
+    // Yagout marks both email_id and mobile_no mandatory. The phone must come
+    // from the merchant; a missing email is filled from
+    // YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL when the request is built.
     if (data.method === "YAGOUT") {
-      if (!data.customerEmail?.trim()) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["customerEmail"],
-          message: "Customer email is required for YagoutPay payments",
-        })
-      }
       if (!data.userCredentials.phone?.trim()) {
         ctx.addIssue({
           code: "custom",

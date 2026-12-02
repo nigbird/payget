@@ -16,7 +16,7 @@ import {
   positiveEnvNumber,
   resolveMpgsConfigForMerchant,
 } from "@/lib/mpgs-client"
-import { resolveYagoutConfigForMerchant, yagoutReturnUrls } from "@/lib/yagout-client"
+import { resolveYagoutConfigForMerchant, resolveYagoutCustomerEmail, yagoutReturnUrls } from "@/lib/yagout-client"
 import { encryptYagout, yagoutHash } from "@/lib/yagout-crypto"
 import {
   buildHostedMerchantRequest,
@@ -252,6 +252,29 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "YagoutPay is not configured." }, { status: 503 })
       }
 
+      const customerEmail = resolveYagoutCustomerEmail(paymentInput.customerEmail)
+      if (!customerEmail) {
+        console.error("[YAGOUT] No customer email and YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL is not set")
+        await writeAuditLog({
+          request,
+          userId: actorUserId,
+          action: "PAYMENT_LINK_CREATE",
+          entityType: "TRANSACTION",
+          entityId: result.tx.id,
+          newValue: {
+            result: "failed",
+            reason: "YAGOUT_DEFAULT_EMAIL_NOT_CONFIGURED",
+            paymentMethod: "YAGOUT",
+            merchantId: paymentInput.merchantId,
+            transactionReference: result.transactionReference,
+          },
+        })
+        return NextResponse.json(
+          { error: "YagoutPay needs a customer email. Enter one, or ask support to configure a default." },
+          { status: 503 }
+        )
+      }
+
       const { successUrl, failureUrl } = yagoutReturnUrls(baseUrl)
 
       let merchantRequest: string
@@ -271,7 +294,7 @@ export async function POST(request: Request) {
             channel: YAGOUT_CHANNEL_WEB,
           },
           cust: {
-            emailId: paymentInput.customerEmail ?? "",
+            emailId: customerEmail,
             mobileNo: paymentInput.userCredentials.phone ?? "",
             isLoggedIn: "Y",
           },
