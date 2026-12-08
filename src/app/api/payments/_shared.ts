@@ -156,12 +156,14 @@ export async function createGatewayTransactionAndToken(input: PaymentInitiate, o
     // Delivery reads the merchant's current URL, never this snapshot.
     callbackUrl: merchant.callbackUrl ?? "",
     description: input.serviceDescription,
-    timestamp: input.timestamp,
+    // The server's clock, never the caller's: reports, receipts and daily limits all
+    // read these, and a till with a wrong clock would file payments under the wrong day.
+    timestamp: createdAt,
     payerPhone: input.payerPhone,
     payerAccount: input.payerAccount,
     transactionReference,
     serviceDescription: input.serviceDescription,
-    transactionTimestamp: input.timestamp,
+    transactionTimestamp: createdAt,
     userCredentials: {
       phone: input.userCredentials.phone ?? "",
       authToken: input.userCredentials.authToken,

@@ -755,6 +755,29 @@ export const db = {
     return txs.map(mapTransaction);
   },
 
+  /**
+   * One batch of a merchant's transactions within a date range, newest first.
+   * Callers follow nextCursor until it is null to read the whole range, so a
+   * busy merchant's older days are reachable without any single unbounded query.
+   */
+  getMerchantTransactionsInRange: async (
+    merchantId: string,
+    { from, to, cursor, take = 2000 }: { from?: Date; to?: Date; cursor?: string; take?: number }
+  ) => {
+    const txs = await prisma.transaction.findMany({
+      where: { merchantId, timestamp: { gte: from, lte: to } },
+      // id breaks ties so rows sharing a timestamp can't be skipped between batches.
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      include: { items: true, printInfo: true },
+      take,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    return {
+      transactions: txs.map(mapTransaction),
+      nextCursor: txs.length === take ? txs[txs.length - 1].id : null,
+    };
+  },
+
   /** Sum/count of a merchant's successful transactions since `since`, for daily-limit checks. */
   getMerchantSuccessStatsSince: async (merchantId: string, since: Date) => {
     const result = await prisma.transaction.aggregate({

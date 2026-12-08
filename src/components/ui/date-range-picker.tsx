@@ -11,18 +11,18 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 
 export type DateRangeValue = { from?: Date; to?: Date }
 
-type Preset = { label: string; range: () => Required<DateRangeValue> }
+type Preset = { label: string; range: (now: Date) => Required<DateRangeValue> }
 
 const PRESETS: Preset[] = [
-  { label: "Today", range: () => ({ from: startOfDay(new Date()), to: startOfDay(new Date()) }) },
-  { label: "Yesterday", range: () => ({ from: subDays(startOfDay(new Date()), 1), to: subDays(startOfDay(new Date()), 1) }) },
-  { label: "Last 7 days", range: () => ({ from: subDays(startOfDay(new Date()), 6), to: startOfDay(new Date()) }) },
-  { label: "Last 30 days", range: () => ({ from: subDays(startOfDay(new Date()), 29), to: startOfDay(new Date()) }) },
-  { label: "This month", range: () => ({ from: startOfMonth(new Date()), to: startOfDay(new Date()) }) },
+  { label: "Today", range: (now) => ({ from: startOfDay(now), to: startOfDay(now) }) },
+  { label: "Yesterday", range: (now) => ({ from: subDays(startOfDay(now), 1), to: subDays(startOfDay(now), 1) }) },
+  { label: "Last 7 days", range: (now) => ({ from: subDays(startOfDay(now), 6), to: startOfDay(now) }) },
+  { label: "Last 30 days", range: (now) => ({ from: subDays(startOfDay(now), 29), to: startOfDay(now) }) },
+  { label: "This month", range: (now) => ({ from: startOfMonth(now), to: startOfDay(now) }) },
   {
     label: "Last month",
-    range: () => {
-      const last = subMonths(new Date(), 1)
+    range: (now) => {
+      const last = subMonths(now, 1)
       return { from: startOfMonth(last), to: startOfDay(endOfMonth(last)) }
     },
   },
@@ -34,9 +34,9 @@ const sameRange = (a: DateRangeValue, b: Required<DateRangeValue>) =>
   !!a.from && !!a.to && isSameDay(a.from, b.from) && isSameDay(a.to, b.to)
 
 /** Human summary of a range, for triggers and report headings. */
-export function formatDateRange({ from, to }: DateRangeValue) {
+export function formatDateRange({ from, to }: DateRangeValue, now: Date = new Date()) {
   if (!from && !to) return "Any time"
-  const preset = PRESETS.find((p) => sameRange({ from, to }, p.range()))
+  const preset = PRESETS.find((p) => sameRange({ from, to }, p.range(now)))
   if (preset) return preset.label
   if (from && to && isSameDay(from, to)) return fmt(from)!
   if (from && !to) return `From ${fmt(from)}`
@@ -54,23 +54,27 @@ export function DateRangePicker({
   onChange,
   className,
   align = "end",
+  today,
 }: {
   value: DateRangeValue
   onChange: (range: DateRangeValue) => void
   className?: string
   align?: "start" | "center" | "end"
+  /** The current day, when the page knows it from the server. Defaults to the device clock. */
+  today?: Date
 }) {
+  const now = today ?? new Date()
   const [open, setOpen] = React.useState(false)
-  const [month, setMonth] = React.useState<Date>(value.from ?? new Date())
+  const [month, setMonth] = React.useState<Date>(value.from ?? now)
   const hasValue = !!value.from || !!value.to
 
   React.useEffect(() => {
-    if (open) setMonth(value.to ?? value.from ?? new Date())
+    if (open) setMonth(value.to ?? value.from ?? now)
     // Only re-anchor the visible month when the picker opens.
   }, [open])
 
   const applyPreset = (preset: Preset) => {
-    const range = preset.range()
+    const range = preset.range(now)
     onChange(range)
     setMonth(range.to)
   }
@@ -87,7 +91,7 @@ export function DateRangePicker({
           )}
         >
           <CalendarDays className="mr-2 h-4 w-4 shrink-0 text-primary" />
-          <span className="flex-1 truncate">{formatDateRange(value)}</span>
+          <span className="flex-1 truncate">{formatDateRange(value, now)}</span>
           {hasValue && (
             <span
               role="button"
@@ -108,7 +112,7 @@ export function DateRangePicker({
         <div className="flex flex-col sm:flex-row">
           <div className="flex gap-1 overflow-x-auto border-b p-2 sm:w-36 sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r">
             {PRESETS.map((preset) => {
-              const active = sameRange(value, preset.range())
+              const active = sameRange(value, preset.range(now))
               return (
                 <button
                   key={preset.label}
@@ -144,8 +148,9 @@ export function DateRangePicker({
                 if (!value.from || value.to) return onChange({ from: clicked, to: undefined })
                 onChange(clicked < value.from ? { from: clicked, to: value.from } : { from: value.from, to: clicked })
               }}
-              disabled={{ after: new Date() }}
-              endMonth={new Date()}
+              today={now}
+              disabled={{ after: now }}
+              endMonth={now}
             />
 
             <div className="flex items-center justify-between gap-2 border-t px-3 py-2">

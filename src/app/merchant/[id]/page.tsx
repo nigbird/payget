@@ -10,40 +10,16 @@ import {
   formatAmount,
   itemCurrencyForMethod,
   paymentMethodLabel,
-  sumByCurrency,
   transactionCurrency,
+  type CurrencyTotal,
 } from "@/lib/transaction-currency"
 
 const nonTerminalStatuses: TransactionStatus[] = ["pending", "initiated", "awaiting_pin", "processing"]
 
 const RECENT_ACTIVITY_PAGE_SIZE = 4
 
-function filterByRange(date: Date, range: "today" | "week" | "month" | "year", referenceDate: Date) {
-  switch (range) {
-    case "today": return isSameDay(date, referenceDate)
-    case "week": return isSameWeek(date, referenceDate, { weekStartsOn: 0 })
-    case "month": return isSameMonth(date, referenceDate)
-    case "year": return isSameYear(date, referenceDate)
-    default: return false
-  }
-}
-
-import { 
-  isSameDay, 
-  isSameWeek, 
-  isSameMonth, 
-  isSameYear, 
-  subDays, 
-  subWeeks, 
-  subMonths, 
-  subYears,
-  startOfDay,
-  startOfWeek,
-  endOfWeek,
-  startOfMonth,
-  startOfYear,
-  format
-} from "date-fns"
+import { format } from "date-fns"
+import { ADDIS_TIME_ZONE, localDateFromKey, type SalesRange } from "@/lib/addis-time"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -289,71 +265,68 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   const [timeRange, setTimeRange] = useState<"today" | "week" | "month" | "year">("today")
   const [recentActivityPage, setRecentActivityPage] = useState(0)
 
+  /** Totals from /api/merchants/[id]/stats, which sums every sale in the period rather than the capped list below. */
+  const [salesStats, setSalesStats] = useState<{
+    range: SalesRange
+    from: string
+    to: string
+    fromDate: string
+    toDate: string
+    currentTotals: CurrencyTotal[]
+    currentTotal: number
+    prevTotal: number
+    transactionCount: number
+  } | null>(null)
+
+  // Changes when a payment arrives or settles, so totals refresh then and not on every poll.
+  const salesSignature = useMemo(
+    () => `${transactions[0]?.id ?? ""}:${transactions.filter((tx) => tx.status === "success").length}`,
+    [transactions]
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+    const loadStats = async () => {
+      try {
+        const res = await fetch(`/api/merchants/${id}/stats?range=${timeRange}`, { signal: controller.signal })
+        if (!res.ok) throw new Error(`Request failed with status ${res.status}`)
+        const data = await res.json()
+        if (!controller.signal.aborted) setSalesStats(data)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        console.error("Failed to fetch sales totals", err)
+        retryTimer = setTimeout(loadStats, 10_000)
+      }
+    }
+    loadStats()
+
+    return () => {
+      controller.abort()
+      clearTimeout(retryTimer)
+    }
+  }, [id, timeRange, salesSignature])
+
+  /** Null until the selected range's totals have loaded. */
   const stats = useMemo(() => {
-    const now = new Date()
-    const successfulTxs = transactions.filter(tx => tx.status === "success")
-
-    const getPreviousReferenceDate = (range: string, referenceDate: Date) => {
-      switch (range) {
-        case "today": return subDays(referenceDate, 1)
-        case "week": return subWeeks(referenceDate, 1)
-        case "month": return subMonths(referenceDate, 1)
-        case "year": return subYears(referenceDate, 1)
-        default: return referenceDate
-      }
-    }
-
-    // Birr and card (USD) payments can't be summed, so totals are kept per
-    // currency; the trend compares the merchant's leading currency only.
-    const currencyOf = (tx: (typeof transactions)[number]) => transactionCurrency(tx, merchant)
-    const currentTxs = successfulTxs.filter(tx => filterByRange(new Date(tx.timestamp), timeRange, now))
-    const currentTotals = sumByCurrency(currentTxs, currencyOf, (tx) => tx.amount)
-    const trendCurrency = currentTotals[0]?.currency ?? CBS_CURRENCY
-    const currentTotal = currentTotals.find((t) => t.currency === trendCurrency)?.total ?? 0
-
-    const prevRef = getPreviousReferenceDate(timeRange, now)
-    const prevTxs = successfulTxs.filter(tx => filterByRange(new Date(tx.timestamp), timeRange, prevRef))
-    const prevTotal = prevTxs
-      .filter((tx) => currencyOf(tx) === trendCurrency)
-      .reduce((acc, tx) => acc + tx.amount, 0)
-
+    if (salesStats?.range !== timeRange) return null
+    const { currentTotal, prevTotal } = salesStats
     const trend = prevTotal > 0 ? Math.min(((currentTotal - prevTotal) / prevTotal) * 100, 100) : 0
-    const trendLabel = prevTotal > 0
-      ? Math.abs(trend) >= 100
-        ? "100%"
-        : `${Math.abs(trend).toFixed(1)}%`
-      : ""
-
-    const getFormattedDateRange = (range: "today" | "week" | "month" | "year") => {
-      const now = new Date()
-      switch (range) {
-        case "today":
-          return format(now, "M/d/yyyy")
-        case "week":
-          const start = startOfWeek(now, { weekStartsOn: 1 }) // Starts on Monday
-          const end = endOfWeek(now, { weekStartsOn: 1 })
-          return `${format(start, "M/d/yyyy")} - ${format(end, "M/d/yyyy")}`
-        case "month":
-          return format(now, "MMMM yyyy")
-        case "year":
-          return format(now, "yyyy")
-        default:
-          return ""
-      }
-    }
-
-    const formattedDateRange = getFormattedDateRange(timeRange)
-
+    const start = localDateFromKey(salesStats.fromDate)
+    const end = localDateFromKey(salesStats.toDate)
     return {
-      currentTotals,
-      currentTotal,
-      prevTotal,
+      ...salesStats,
       trend,
-      trendLabel,
-      count: currentTxs.length,
-      formattedDateRange
+      trendLabel: Math.abs(trend) >= 100 ? "100%" : `${Math.abs(trend).toFixed(1)}%`,
+      formattedDateRange: {
+        today: format(start, "M/d/yyyy"),
+        week: `${format(start, "M/d/yyyy")} - ${format(end, "M/d/yyyy")}`,
+        month: format(start, "MMMM yyyy"),
+        year: format(start, "yyyy"),
+      }[timeRange],
     }
-  }, [transactions, timeRange, merchant])
+  }, [salesStats, timeRange])
 
   /** The just-created push transaction shown in the success modal, sourced from `transactions`
    * (refreshed with items/printInfo right before the success toast fires) rather than the
@@ -367,9 +340,14 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   // here and on the success screen, so this list needs to reach every transaction in-range, not
   // just the latest few.
   const recentActivityTransactions = useMemo(() => {
-    const now = new Date()
-    return transactions.filter((tx) => filterByRange(new Date(tx.timestamp), timeRange, now))
-  }, [transactions, timeRange])
+    if (!stats) return []
+    const fromMs = Date.parse(stats.from)
+    const toMs = Date.parse(stats.to)
+    return transactions.filter((tx) => {
+      const ms = Date.parse(tx.timestamp)
+      return ms >= fromMs && ms < toMs
+    })
+  }, [transactions, stats])
 
   const recentActivityPageCount = Math.max(1, Math.ceil(recentActivityTransactions.length / RECENT_ACTIVITY_PAGE_SIZE))
   const safeRecentActivityPage = Math.min(recentActivityPage, recentActivityPageCount - 1)
@@ -1735,7 +1713,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
               ))}
             </div>
           </div>
-          {stats.formattedDateRange && (
+          {stats && (
             <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800/60 ml-1">
               {stats.formattedDateRange}
             </p>
@@ -1748,10 +1726,10 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
             <CardContent className="p-6">
               <div className="flex flex-col">
                 <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-amber-800/60 mb-1">Revenue</p>
-                {(stats.currentTotals.length > 0 ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
+                {(stats?.currentTotals.length ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
                   <div key={currency} className="flex items-baseline gap-2">
                     <span className="text-3xl font-black text-[#5b371f]">
-                      {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {stats ? total.toLocaleString(undefined, { minimumFractionDigits: 2 }) : "—"}
                     </span>
                     <span className="text-sm font-bold text-amber-800/40">{currency}</span>
                   </div>
@@ -1766,16 +1744,16 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
               <div className="flex items-center justify-between">
                 <div className="flex flex-col">
                   <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-amber-800/60 mb-1">Sales Overview</p>
-                  {(stats.currentTotals.length > 0 ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
+                  {(stats?.currentTotals.length ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
                     <div key={currency} className="flex items-baseline gap-2">
                       <span className="text-3xl font-black text-[#5b371f]">
-                        {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        {stats ? total.toLocaleString(undefined, { minimumFractionDigits: 2 }) : "—"}
                       </span>
                       <span className="text-sm font-bold text-amber-800/40">{currency}</span>
                     </div>
                   ))}
                 </div>
-                {stats.trend !== 0 && (
+                {stats && stats.trend !== 0 && (
                   <div className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
                     stats.trend > 0 
                       ? "bg-emerald-50 text-emerald-600 border border-emerald-100" 
@@ -1802,8 +1780,9 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
             <div>
                 <h2 className="font-semibold text-[#5b371f] text-lg">Recent Activity</h2>
                 <p className="text-xs text-amber-800/60 leading-5">
-                  {recentActivityTransactions.length} transaction{recentActivityTransactions.length === 1 ? "" : "s"}{" "}
-                  {timeRange === 'today' ? 'today' : `this ${timeRange}`}
+                  {stats
+                    ? `${stats.transactionCount} transaction${stats.transactionCount === 1 ? "" : "s"} ${timeRange === 'today' ? 'today' : `this ${timeRange}`}`
+                    : "Loading..."}
                 </p>
               </div>
               <Link href={`/merchant/${id}/transactions`} className="inline-flex min-h-11 items-center text-sm font-medium text-amber-700">
@@ -1815,7 +1794,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                 <div key={tx.id} className="group flex flex-col gap-3 rounded-2xl border border-amber-200/30 bg-linear-to-r from-amber-50/50 to-white/50 p-3 transition-all hover:-translate-y-0.5 hover:shadow-lg hover:shadow-amber-200/20 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#5b371f] wrap-break-word">{tx.description}</p>
-                    <p className="text-xs leading-5 text-amber-800/60 wrap-break-word">{tx.payerPhone || "Web checkout"} • {paymentMethodLabel(tx.paymentMethod)} • {new Date(tx.timestamp).toLocaleDateString()}</p>
+                    <p className="text-xs leading-5 text-amber-800/60 wrap-break-word">{tx.payerPhone || "Web checkout"} • {paymentMethodLabel(tx.paymentMethod)} • {new Date(tx.timestamp).toLocaleDateString(undefined, { timeZone: ADDIS_TIME_ZONE })}</p>
                   </div>
                   <div className="text-left sm:text-right flex items-center gap-3">
                     <div>
@@ -1849,7 +1828,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                   </div>
                 </div>
               ))}
-              {recentActivityTransactions.length === 0 && (
+              {stats && recentActivityTransactions.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   No transactions {timeRange === 'today' ? 'today' : `this ${timeRange}`}.
                 </p>

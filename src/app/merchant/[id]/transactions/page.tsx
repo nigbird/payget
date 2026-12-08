@@ -2,6 +2,7 @@
 
 import { use, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
+import { format } from "date-fns"
 import {
   ArrowLeft,
   Calendar as CalendarIcon,
@@ -41,6 +42,7 @@ import { useToast } from "@/hooks/use-toast"
 import { Slider } from "@/components/ui/slider"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/lib/auth-context"
+import { ADDIS_TIME_ZONE, addisDateKey, addisDayEnd, addisDayStart, localDateFromKey } from "@/lib/addis-time"
 import type { Merchant, Transaction, MerchantTeamMember } from "@/lib/db"
 import {
   buildSalesUserFilterOptions,
@@ -87,6 +89,15 @@ const customerPhone = (tx: Transaction) => {
 
 /** True when the query looks like a phone number rather than an order reference. */
 const isPhoneQuery = (value: string) => /^[+\d][\d\s()+-]*$/.test(value)
+
+/** Adds `incoming` to `current`, replacing rows already present, newest first. */
+const mergeTransactions = (current: Transaction[], incoming: Transaction[]) => {
+  const byId = new Map(current.map((tx) => [tx.id, tx]))
+  incoming.forEach((tx) => byId.set(tx.id, tx))
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  )
+}
 
 type StatusFilter = "all" | "success" | "failed" | "initiated"
 type Density = "comfortable" | "compact"
@@ -185,7 +196,12 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   const { user: sessionUser } = useAuth()
 
   const [merchant, setMerchant] = useState<Merchant | null>(null)
-  const [transactions, setTransactions] = useState<Transaction[]>([])
+  /** The most recent transactions only — the server caps this list because it is polled. */
+  const [latestTransactions, setLatestTransactions] = useState<Transaction[]>([])
+  /** Every transaction in a picked date range, tagged with the range it was loaded for. */
+  const [rangeData, setRangeData] = useState<{ key: string; rows: Transaction[] } | null>(null)
+  const [rangeErrorKey, setRangeErrorKey] = useState<string | null>(null)
+  const [rangeAttempt, setRangeAttempt] = useState(0)
   const [teamMembers, setTeamMembers] = useState<MerchantTeamMember[]>([])
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
@@ -197,6 +213,34 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
 
   const [dateRange, setDateRange] = useState<{ from?: Date; to?: Date }>({})
+
+  /** How far the device clock is from the server's, so "today" is right even on a device with a wrong date. */
+  const [clockOffsetMs, setClockOffsetMs] = useState(0)
+  const todayKey = addisDateKey(Date.now() + clockOffsetMs)
+  const today = useMemo(() => localDateFromKey(todayKey), [todayKey])
+
+  const syncClock = (response: Response) => {
+    const serverMs = Date.parse(response.headers.get("X-Server-Time") ?? "")
+    if (Number.isNaN(serverMs)) return
+    const offset = serverMs - Date.now()
+    // Ignore network jitter, which would otherwise re-render on every poll.
+    setClockOffsetMs((prev) => (Math.abs(prev - offset) > 5_000 ? offset : prev))
+  }
+
+  // The picked days are Addis Ababa days, whatever time zone the device is set to.
+  const { fromMs, toMs, rangeKey } = useMemo(() => {
+    const from = dateRange.from && addisDayStart(format(dateRange.from, "yyyy-MM-dd"))
+    const to = dateRange.to && addisDayEnd(format(dateRange.to, "yyyy-MM-dd"))
+    const query = new URLSearchParams()
+    if (from) query.set("from", from.toISOString())
+    if (to) query.set("to", to.toISOString())
+    return { fromMs: from?.getTime(), toMs: to?.getTime(), rangeKey: query.toString() }
+  }, [dateRange.from, dateRange.to])
+
+  // Until the whole range has arrived, any list, total or export would be partial.
+  const rangeReady = !rangeKey || rangeData?.key === rangeKey
+  const rangeFailed = !rangeReady && rangeErrorKey === rangeKey
+  const transactions = rangeKey && rangeData ? rangeData.rows : latestTransactions
 
   const [pageIndex, setPageIndex] = useState(0)
   const [pageSize, setPageSize] = useState(10)
@@ -219,10 +263,11 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       try {
         const response = await fetch(`/api/merchants/${id}/transactions`)
         if (response.ok) {
-          const txs = await response.json()
-          setTransactions([...txs].sort(
-            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          ))
+          syncClock(response)
+          const txs: Transaction[] = await response.json()
+          setLatestTransactions(mergeTransactions([], txs))
+          // Keeps a loaded range live too; rows outside it are dropped by the date filter.
+          setRangeData((prev) => prev && { ...prev, rows: mergeTransactions(prev.rows, txs) })
           return txs
         }
       } catch (error) {
@@ -255,6 +300,41 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
 
     return () => clearInterval(interval)
   }, [id])
+
+  useEffect(() => {
+    if (!rangeKey) return
+    const controller = new AbortController()
+
+    const loadRange = async () => {
+      setRangeErrorKey(null)
+      try {
+        const rows: Transaction[] = []
+        let cursor: string | null = null
+        do {
+          const query = cursor ? `${rangeKey}&cursor=${encodeURIComponent(cursor)}` : rangeKey
+          const response: Response = await fetch(`/api/merchants/${id}/transactions?${query}`, {
+            signal: controller.signal,
+          })
+          if (!response.ok) throw new Error(`Request failed with status ${response.status}`)
+          rows.push(...((await response.json()) as Transaction[]))
+          cursor = response.headers.get("X-Next-Cursor")
+        } while (cursor)
+        if (!controller.signal.aborted) setRangeData({ key: rangeKey, rows: mergeTransactions([], rows) })
+      } catch (error) {
+        if (controller.signal.aborted) return
+        console.error('Failed to fetch transactions for date range:', error)
+        setRangeErrorKey(rangeKey)
+      }
+    }
+
+    // Picking a start date is usually followed at once by an end date; the pause
+    // avoids loading everything since the start date in between.
+    const timer = setTimeout(loadRange, 500)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [id, rangeKey, rangeAttempt])
 
   const isSalesUser = sessionUser?.role === "SALES"
   const selfTeamMember = useMemo(
@@ -323,14 +403,8 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   }, [transactions, mainCategoryFilters])
 
   const filtered = useMemo(() => {
-    const from = dateRange.from
-    const to = dateRange.to
-
     const q = search.trim().toLowerCase()
     const phoneQuery = isPhoneQuery(search.trim()) ? nationalPhoneDigits(search) : ""
-
-    const fromMs = from ? new Date(from.getFullYear(), from.getMonth(), from.getDate()).getTime() : undefined
-    const toMs = to ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999).getTime() : undefined
 
     return transactions.filter((tx) => {
       if (statusFilter === "success" && tx.status !== "success") return false
@@ -360,7 +434,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
 
       return true
     })
-  }, [transactions, dateRange.from, dateRange.to, search, statusFilter, salesUserFilter, paymentMethodFilter, itemFilters, mainCategoryFilters, categoryFilters, teamMembers])
+  }, [transactions, fromMs, toMs, search, statusFilter, salesUserFilter, paymentMethodFilter, itemFilters, mainCategoryFilters, categoryFilters, teamMembers])
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
 
@@ -405,21 +479,17 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
     !!dateRange.to ||
     search.trim().length > 0
 
-  const dateRangeLabel = useMemo(() => formatDateRange(dateRange), [dateRange.from, dateRange.to])
+  const dateRangeLabel = useMemo(() => formatDateRange(dateRange, today), [dateRange.from, dateRange.to, today])
 
   /** With nothing filtered, the summary cards default to today rather than every transaction ever recorded. */
   const todayScope = useMemo(() => {
-    const start = new Date()
-    start.setHours(0, 0, 0, 0)
-    const end = new Date()
-    end.setHours(23, 59, 59, 999)
-    const startMs = start.getTime()
-    const endMs = end.getTime()
+    const startMs = addisDayStart(todayKey).getTime()
+    const endMs = addisDayEnd(todayKey).getTime()
     return transactions.filter((tx) => {
       const ms = new Date(tx.timestamp).getTime()
       return ms >= startMs && ms <= endMs
     })
-  }, [transactions])
+  }, [transactions, todayKey])
 
   const summaryCardsScope = hasActiveFilters ? filtered : todayScope
 
@@ -441,8 +511,8 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   }
 
   const todayLabel = useMemo(
-    () => new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }),
-    []
+    () => today.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }),
+    [today]
   )
 
   const mainCategoryOptions = useMemo(
@@ -512,7 +582,9 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       const next = prev.filter((c) => categoryFilterOptions.includes(c))
       return next.length === prev.length ? prev : next
     })
-  }, [mainCategoryFilters, categoryFilterOptions])
+    // Not on categoryFilterOptions: those also change with the date range, and a
+    // range without the chosen category must show nothing, not drop the filter.
+  }, [mainCategoryFilters])
 
   const pageItems = useMemo(() => {
     const safePageIndex = Math.min(Math.max(0, pageIndex), pageCount - 1)
@@ -559,6 +631,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
    * lines instead of whole transactions.
    */
   const exportSummaryToCSV = () => {
+    if (!rangeReady) return
     const exportFiltered = hasActiveFilters
     const includeTx = (tx: Transaction) => exportFiltered || tx.status === "success"
 
@@ -574,7 +647,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
         tx.items?.forEach((line) => {
           if (!lineMatchesItemFilters(line)) return
           rows.push([
-            new Date(tx.timestamp).toLocaleString(),
+            new Date(tx.timestamp).toLocaleString(undefined, { timeZone: ADDIS_TIME_ZONE }),
             tx.transactionReference,
             ...(exportFiltered ? [statusLabel(tx.status)] : []),
             line.name,
@@ -594,7 +667,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       headers = ["Date", "Order ID", "Customer", "Description", "Amount", "Currency", "Payment Method", "Sales User"]
       if (exportFiltered) headers.splice(2, 0, "Status")
       rows = summaryCardsScope.filter(includeTx).map((tx) => [
-        new Date(tx.timestamp).toLocaleString(),
+        new Date(tx.timestamp).toLocaleString(undefined, { timeZone: ADDIS_TIME_ZONE }),
         tx.transactionReference,
         ...(exportFiltered ? [statusLabel(tx.status)] : []),
         customerPhone(tx) ?? "",
@@ -637,7 +710,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
     const safeLabel = summaryLabel.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "") || "summary"
     const filePrefix = exportFiltered ? "transactions" : "sales_summary"
     link.setAttribute("href", url)
-    link.setAttribute("download", `${filePrefix}_${safeLabel}_${new Date().toISOString().split("T")[0]}.csv`)
+    link.setAttribute("download", `${filePrefix}_${safeLabel}_${todayKey}.csv`)
     link.style.visibility = "hidden"
     document.body.appendChild(link)
     link.click()
@@ -693,7 +766,11 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       <header className="flex flex-col gap-4 pt-6 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Transactions</h1>
-          {hasActiveFilters ? (
+          {!rangeReady ? (
+            <p className="text-sm font-medium text-slate-500 mt-1">
+              {rangeFailed ? "Could not load this date range" : "Loading transactions..."}
+            </p>
+          ) : hasActiveFilters ? (
             <p className="text-sm font-medium text-slate-500 mt-1">
               {filteredSuccessCount} successful · {filtered.length} shown
               {filteredTotalsReceived.length > 0 && <> · {formatTotals(filteredTotalsReceived)} received</>}
@@ -721,6 +798,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
             variant="outline"
             title="Export current summary"
             onClick={exportSummaryToCSV}
+            disabled={!rangeReady}
             className="h-10 w-10 rounded-xl border-slate-200 bg-white p-0 text-slate-700 shadow-xs"
           >
             <Download className="h-4 w-4" />
@@ -756,7 +834,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                 <div className="stack-y-4">
                   <div className="stack-y-2">
                     <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Date Range</Label>
-                    <DateRangePicker value={dateRange} onChange={setDateRange} />
+                    <DateRangePicker value={dateRange} onChange={setDateRange} today={today} />
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
@@ -853,7 +931,11 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                   <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Sales Summary</Label>
 
                   <div className="stack-y-2 max-h-[160px] overflow-auto pr-1">
-                    {salesSummary.length === 0 ? (
+                    {!rangeReady ? (
+                      <p className="text-[11px] text-slate-400 italic text-center py-2">
+                        {rangeFailed ? "Could not load this date range" : "Loading..."}
+                      </p>
+                    ) : salesSummary.length === 0 ? (
                       <p className="text-[11px] text-slate-400 italic text-center py-2">No data for this period</p>
                     ) : (
                       salesSummary.map((data) => (
@@ -897,13 +979,13 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
 
         <div className="rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
           <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-slate-400 mb-1">Sold</p>
-          <p className="truncate text-lg font-black leading-tight text-slate-900 sm:text-xl sm:leading-7">{summaryCards.count}</p>
+          <p className="truncate text-lg font-black leading-tight text-slate-900 sm:text-xl sm:leading-7">{rangeReady ? summaryCards.count : "—"}</p>
         </div>
 
         <div className="rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
           <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-slate-400 mb-1">Total</p>
           <p className="truncate text-lg font-black leading-tight text-[#5b371f] sm:text-xl sm:leading-7">
-            {(summaryCards.totals.length > 0
+            {!rangeReady ? "—" : (summaryCards.totals.length > 0
               ? summaryCards.totals
               : ([{ currency: "ETB", total: 0 }] as CurrencyTotal[])
             ).map(({ currency, total }) => (
@@ -917,7 +999,25 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
 
       {/* Transaction List */}
       <main className="stack-y-3">
-        {pageItems.items.length === 0 ? (
+        {!rangeReady ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-20 bg-white rounded-3xl border border-slate-100 shadow-xs">
+            <p className="text-sm font-bold text-slate-400">
+              {rangeFailed ? "Could not load this date range" : "Loading transactions..."}
+            </p>
+            {rangeFailed && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setRangeErrorKey(null)
+                  setRangeAttempt((n) => n + 1)
+                }}
+              >
+                Try again
+              </Button>
+            )}
+          </div>
+        ) : pageItems.items.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 bg-white rounded-3xl border border-slate-100 shadow-xs">
             <div className="w-16 h-16 rounded-full bg-slate-50 flex items-center justify-center mb-4">
               <FileText className="w-8 h-8 text-slate-200" />
@@ -963,7 +1063,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                             </>
                           )}
                           <span className="w-1 h-1 rounded-full bg-slate-200 shrink-0" />
-                          <span className="shrink-0">{new Date(tx.timestamp).toLocaleDateString()}</span>
+                          <span className="shrink-0">{new Date(tx.timestamp).toLocaleDateString(undefined, { timeZone: ADDIS_TIME_ZONE })}</span>
                         </p>
                       </div>
                     </div>
@@ -974,7 +1074,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                         <UserIcon className="w-3 h-3 text-slate-300" />
                       </div>
                       <p className="text-[10px] text-slate-300 font-medium">
-                        {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: ADDIS_TIME_ZONE })}
                       </p>
                     </div>
 
@@ -997,7 +1097,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                       <div className="flex items-center gap-1.5">
                         <Clock className="w-3 h-3 text-slate-300" />
                         <span className="text-[11px] text-slate-400 font-medium">
-                          {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          {new Date(tx.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: ADDIS_TIME_ZONE })}
                         </span>
                       </div>
                     </div>
@@ -1021,7 +1121,11 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
             </Button>
             
             <div className="flex items-center gap-1">
-              {Array.from({ length: pageCount }, (_, i) => (
+              {pageCount > 10 ? (
+                <span className="text-xs font-semibold text-slate-500">
+                  Page {pageItems.safePageIndex + 1} of {pageCount}
+                </span>
+              ) : Array.from({ length: pageCount }, (_, i) => (
                 <div 
                   key={i} 
                   className={cn(

@@ -69,7 +69,7 @@ export function printOrder(
   const tableNo = overrides?.tableNo ?? tx.printInfo?.tableNo ?? "0"
   const shift = overrides?.shift ?? tx.printInfo?.shift ?? "Shift 1"
   const orderBy = tx.userCredentials.initiatedByName || "System"
-  const date = new Date(tx.transactionTimestamp).toLocaleString()
+  const date = new Date(tx.transactionTimestamp).toLocaleString(undefined, { timeZone: "Africa/Addis_Ababa" })
 
   const groups = groupItemsForPrint(tx.items)
   const tickets = groups
