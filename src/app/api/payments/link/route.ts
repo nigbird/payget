@@ -1,5 +1,6 @@
 import { flattenError } from "zod"
 import { ACCOUNT_CHANGE_HOLD_ERROR } from "@/lib/account-change-hold"
+import { MPGS_ENABLED, MPGS_UNAVAILABLE_ERROR } from "@/lib/mpgs-availability"
 import { NextResponse } from "next/server"
 import { createGatewayTransactionAndToken, PaymentInitiateSchema } from "@/app/api/payments/_shared"
 import { requireAuthUser } from "@/lib/request-auth"
@@ -158,6 +159,11 @@ export async function POST(request: Request) {
         newValue: { result: "failed", reason: "UNAUTHORIZED" },
       })
       return NextResponse.json({ error: 'Unauthorized: Session or valid signature required' }, { status: 401 })
+    }
+
+    // Card payments are held back for now; refuse before any transaction is created.
+    if (paymentInput?.method === "MPGS" && !MPGS_ENABLED) {
+      return NextResponse.json({ error: MPGS_UNAVAILABLE_ERROR }, { status: 403 })
     }
 
     const result = await createGatewayTransactionAndToken(paymentInput, { initiatedBy })

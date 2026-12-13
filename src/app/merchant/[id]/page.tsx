@@ -37,6 +37,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { MPGS_ENABLED } from "@/lib/mpgs-availability"
 import {
   Wallet,
   Clock,
@@ -1324,20 +1325,29 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                     value="MPGS"
                     id="mpgs"
                     className="peer sr-only"
+                    disabled={!MPGS_ENABLED}
                   />
                   <Label
                     htmlFor="mpgs"
-                    className="flex flex-col items-center justify-center rounded-xl border-2 border-slate-100 bg-white p-2.5 hover:bg-slate-50 peer-data-[state=checked]:border-amber-600 has-data-[state=checked]:border-amber-600 cursor-pointer transition-all min-h-[80px]"
+                    title={MPGS_ENABLED ? undefined : "Card payments are coming soon"}
+                    className={`flex flex-col items-center justify-center rounded-xl border-2 border-slate-100 bg-white p-2.5 peer-data-[state=checked]:border-amber-600 has-data-[state=checked]:border-amber-600 transition-all min-h-[80px] ${
+                      MPGS_ENABLED ? "hover:bg-slate-50 cursor-pointer" : "cursor-not-allowed"
+                    }`}
                   >
-                    <div className="w-10 h-10 flex items-center justify-center">
+                    <div className={`w-10 h-10 flex items-center justify-center ${MPGS_ENABLED ? "" : "opacity-50 grayscale"}`}>
                       <img
                         src="/mastercard.svg"
                         alt="Mastercard"
                         className="w-full h-full object-contain"
                       />
                     </div>
-                    <span className="mt-1 text-[10px] font-medium text-slate-700">Mastercard</span>
+                    <span className={`mt-1 text-[10px] font-medium ${MPGS_ENABLED ? "text-slate-700" : "text-slate-400"}`}>Mastercard</span>
                   </Label>
+                  {!MPGS_ENABLED && (
+                    <span className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-px text-[8px] font-bold uppercase tracking-wide text-white shadow-sm">
+                      Coming soon
+                    </span>
+                  )}
                   <div className="absolute top-1.5 right-1.5 peer-data-[state=checked]:opacity-100 opacity-0 transition-opacity">
                     <CheckCircle2 className="h-3.5 w-3.5 text-amber-600" />
                   </div>
