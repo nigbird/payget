@@ -1,73 +1,93 @@
 "use client"
 
-import { useState, useEffect, use, useRef, useCallback, useMemo } from "react"
-import { useRouter } from "next/navigation"
-import { createPortal } from "react-dom"
+import { useState, useEffect, use, useRef, useMemo, useCallback } from "react"
 import {
   Loader2,
   CheckCircle2,
   XCircle,
   Phone,
-  CreditCard,
   Clock,
   ArrowRight,
+  ArrowLeft,
   Wallet,
   Copy,
   Check,
-  Building,
   FileText,
   Receipt,
-  Lock,
   Plus,
   Minus,
-  X
+  Search,
+  UtensilsCrossed,
+  BadgeCheck,
+  X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/hooks/use-toast"
-import { Badge } from "@/components/ui/badge"
-import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { QRCodeSVG } from "qrcode.react"
+import { normalizeTableNo, TABLE_NO_MAX_LENGTH } from "@/lib/order-settings"
+
+type CatalogItem = { id: string; name: string; price: number; categoryId: string | null }
+type CartLine = { itemId: string; name: string; price: number; qty: number }
+type Step = "merchant" | "phone" | "order" | "review"
+type View = "input" | "processing" | "success" | "failed" | "pending"
+
+const PHONE_PATTERN = /^(?:\+251|251|09)\d{7,10}$/
+const AMOUNT_PATTERN = /^([1-9]\d{0,5})(\.\d{0,2})?$/
+/** The server accepts 255; leave room for nothing else since it adds the table itself. */
+const DESCRIPTION_MAX_LENGTH = 255
+const NOTE_MAX_LENGTH = 120
+
+const STEP_TITLES: Record<Exclude<Step, "review">, string> = {
+  merchant: "Merchant",
+  phone: "Enter your phone number",
+  order: "Your order",
+}
+
+const GOLD_BUTTON =
+  "bg-[linear-gradient(135deg,#f4db9f_0%,#f8b513_50%,#b4760f_100%)] text-[#2b1709] shadow-lg shadow-amber-900/25"
+
+function formatEtb(value: number) {
+  return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
 
 export default function MerchantQrPaymentPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = use(params)
-  const router = useRouter()
   const { toast } = useToast()
 
   const [merchant, setMerchant] = useState<any>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [view, setView] = useState<"input" | "processing" | "success" | "failed" | "pending">("input")
+  const [view, setView] = useState<View>("input")
+  const [step, setStep] = useState<Step>("merchant")
+  const [direction, setDirection] = useState<"forward" | "back">("forward")
 
+  const [tableNo, setTableNo] = useState("")
+  /** True when the QR itself carries the table (?table=10), so the customer never types it. */
+  const [tableFromLink, setTableFromLink] = useState(false)
   const [phone, setPhone] = useState("")
   const [amount, setAmount] = useState("")
-  const [description, setDescription] = useState("")
-  const [paymentMethod, setPaymentMethod] = useState("BANK")
+  const [note, setNote] = useState("")
+  const [stepError, setStepError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [transaction, setTransaction] = useState<any>(null)
   // Issued by the checkout POST; required to read this payment's status/receipt.
   const [payerToken, setPayerToken] = useState<string | null>(null)
-  const [pollingInterval, setPollingInterval] = useState<NodeJS.Timeout | null>(null)
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const [downloadingReceipt, setDownloadingReceipt] = useState(false)
-
-  type CatalogItem = { id: string; name: string; price: number; categoryId: string | null }
-  type CartLine = { itemId: string; name: string; price: number; qty: number }
 
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([])
   const [cart, setCart] = useState<CartLine[]>([])
   const [itemQuery, setItemQuery] = useState("")
-  const [showItemSuggestions, setShowItemSuggestions] = useState(false)
-  const [itemPickerStyle, setItemPickerStyle] = useState<React.CSSProperties | null>(null)
-  const descriptionFieldRef = useRef<HTMLDivElement>(null)
-  const itemPickerDropdownRef = useRef<HTMLDivElement>(null)
-  const itemSearchInputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const hasCatalog = catalogItems.length > 0
+  const tableEnabled = !!merchant?.tableNumberEnabled
+
+  /** The last step always reviews the payment; it also asks for the table when needed. */
+  const steps: Step[] = ["merchant", "phone", "order", "review"]
+  const askTable = tableEnabled && !tableFromLink
+  const stepIndex = steps.indexOf(step)
 
   const filteredCatalogItems = useMemo(() => {
     const q = itemQuery.trim().toLowerCase()
@@ -75,93 +95,215 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
     return catalogItems.filter((i) => i.name.toLowerCase().includes(q))
   }, [catalogItems, itemQuery])
 
-  const DESCRIPTION_MAX_LENGTH = 500
+  const cartTotal = useMemo(
+    () => Math.round(cart.reduce((sum, line) => sum + line.price * line.qty, 0) * 100) / 100,
+    [cart]
+  )
+  const cartCount = cart.reduce((n, l) => n + l.qty, 0)
+  const payAmount = hasCatalog ? cartTotal : parseFloat(amount) || 0
 
-  const composeDescription = (nextCart: CartLine[], note: string) => {
-    const itemsText = nextCart.map((line) => `${line.name} x${line.qty}`).join(", ")
-    return [itemsText, note.trim()].filter(Boolean).join(", ").slice(0, DESCRIPTION_MAX_LENGTH)
-  }
+  const description = useMemo(() => {
+    // Menu merchants: the items. Amount-only merchants: what the customer typed.
+    const text = hasCatalog ? cart.map((line) => `${line.name} x${line.qty}`).join(", ") : note.trim()
+    return text.slice(0, DESCRIPTION_MAX_LENGTH)
+  }, [hasCatalog, cart, note])
 
-  const applyCartToForm = useCallback((nextCart: CartLine[], note: string) => {
-    const total = nextCart.reduce((sum, line) => sum + line.price * line.qty, 0)
-    setAmount(nextCart.length > 0 ? String(Math.round(total * 100) / 100) : "")
-    setDescription(composeDescription(nextCart, note))
-  }, [])
-
-  const updateCartQty = (item: CatalogItem, qty: number) => {
+  const setQty = (item: { id: string; name: string; price: number }, qty: number) => {
+    setStepError(null)
     setCart((prev) => {
-      const exists = prev.some((c) => c.itemId === item.id)
-      const next =
-        qty <= 0
-          ? prev.filter((c) => c.itemId !== item.id)
-          : exists
-            ? prev.map((c) => (c.itemId === item.id ? { ...c, qty } : c))
-            : [...prev, { itemId: item.id, name: item.name, price: item.price, qty }]
-      const isNewSelection = !exists && qty > 0
-      applyCartToForm(next, isNewSelection ? "" : itemQuery)
-      if (isNewSelection) setItemQuery("")
-      return next
+      const clamped = Math.max(0, Math.min(999, qty))
+      if (clamped === 0) return prev.filter((c) => c.itemId !== item.id)
+      if (prev.some((c) => c.itemId === item.id)) {
+        return prev.map((c) => (c.itemId === item.id ? { ...c, qty: clamped } : c))
+      }
+      return [...prev, { itemId: item.id, name: item.name, price: item.price, qty: clamped }]
     })
   }
-
-  const removeLastCartItem = () => {
-    setCart((prev) => {
-      if (prev.length === 0) return prev
-      const next = prev.slice(0, -1)
-      applyCartToForm(next, itemQuery)
-      return next
-    })
-  }
-
-  const updateItemPickerPosition = useCallback(() => {
-    const el = descriptionFieldRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const spaceBelow = window.innerHeight - rect.bottom
-    const openAbove = spaceBelow < 260 && rect.top > 260
-    setItemPickerStyle(
-      openAbove
-        ? {
-            position: "fixed",
-            bottom: window.innerHeight - rect.top + 4,
-            left: rect.left,
-            width: rect.width,
-            zIndex: 50,
-            pointerEvents: "auto",
-          }
-        : {
-            position: "fixed",
-            top: rect.bottom + 4,
-            left: rect.left,
-            width: rect.width,
-            zIndex: 50,
-            pointerEvents: "auto",
-          }
-    )
-  }, [])
 
   useEffect(() => {
-    if (!showItemSuggestions) return
-    updateItemPickerPosition()
-    window.addEventListener("resize", updateItemPickerPosition)
-    window.addEventListener("scroll", updateItemPickerPosition, true)
+    const fetchMerchant = async () => {
+      try {
+        const response = await fetch(`/api/pay/qr/${token}`)
+        if (response.ok) {
+          const data = await response.json()
+          setMerchant(data)
+          const items: CatalogItem[] = (data.items ?? [])
+            .filter((i: any) => i.isActive)
+            .map((i: any) => ({ id: i.id, name: i.name, price: i.price, categoryId: i.categoryId }))
+          setCatalogItems(items)
+          // A per-table QR (…?table=10) fills the table in for the customer.
+          const fromLink = normalizeTableNo(new URLSearchParams(window.location.search).get("table"))
+          if (data.tableNumberEnabled && fromLink) {
+            setTableNo(fromLink)
+            setTableFromLink(true)
+          }
+        } else {
+          setView("failed")
+        }
+      } catch (error) {
+        console.error("Failed to fetch merchant:", error)
+        setView("failed")
+      } finally {
+        setIsLoading(false)
+      }
+    }
+    fetchMerchant()
+  }, [token])
+
+  useEffect(() => {
     return () => {
-      window.removeEventListener("resize", updateItemPickerPosition)
-      window.removeEventListener("scroll", updateItemPickerPosition, true)
+      if (pollingRef.current) clearInterval(pollingRef.current)
     }
-  }, [showItemSuggestions, updateItemPickerPosition])
+  }, [])
 
+  // Put the cursor in the step's main field so the keyboard is ready.
   useEffect(() => {
-    if (!showItemSuggestions) return
-    const onDocMouseDown = (e: MouseEvent) => {
-      const target = e.target as Node
-      if (descriptionFieldRef.current?.contains(target)) return
-      if (itemPickerDropdownRef.current?.contains(target)) return
-      setShowItemSuggestions(false)
+    if (view !== "input" || step === "merchant") return
+    if (step === "order" && hasCatalog) return
+    if (step === "review" && !askTable) return
+    const t = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 250)
+    return () => clearTimeout(t)
+  }, [step, view, hasCatalog, askTable])
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text)
+    setCopied(true)
+    toast({ description: "Account number copied" })
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  const validateStep = useCallback(
+    (s: Step): string | null => {
+      if (s === "review" && tableEnabled && !normalizeTableNo(tableNo)) return "Enter your table number"
+      if (s === "phone" && !PHONE_PATTERN.test(phone.trim())) return "Enter a valid phone number, e.g. 0912345678"
+      if (s === "order") {
+        if (hasCatalog && cart.length === 0) return "Add at least one item"
+        if (!(payAmount >= 1)) return "Enter an amount of at least 1 ETB"
+      }
+      return null
+    },
+    [tableEnabled, tableNo, phone, hasCatalog, cart.length, payAmount]
+  )
+
+  const goTo = (next: Step, dir: "forward" | "back") => {
+    setDirection(dir)
+    setStepError(null)
+    setStep(next)
+    window.scrollTo({ top: 0, behavior: "smooth" })
+  }
+
+  const goNext = () => {
+    const err = validateStep(step)
+    if (err) {
+      setStepError(err)
+      return
     }
-    document.addEventListener("mousedown", onDocMouseDown)
-    return () => document.removeEventListener("mousedown", onDocMouseDown)
-  }, [showItemSuggestions])
+    const next = steps[stepIndex + 1]
+    if (next) goTo(next, "forward")
+    else void handlePayment()
+  }
+
+  const goBack = () => {
+    const prev = steps[stepIndex - 1]
+    if (prev) goTo(prev, "back")
+  }
+
+  const resetForNewPayment = () => {
+    setView("input")
+    setAmount("")
+    setPhone("")
+    setNote("")
+    setCart([])
+    setItemQuery("")
+    setTransaction(null)
+    // Same table, same customer in most cases — keep it.
+    goTo("merchant", "back")
+  }
+
+  const handlePayment = async () => {
+    // Re-check every step: the customer can't reach Pay without passing them, but be safe.
+    for (const s of steps) {
+      const err = validateStep(s)
+      if (err) {
+        goTo(s, "back")
+        setStepError(err)
+        return
+      }
+    }
+    const trimmedPhone = phone.trim()
+    setIsProcessing(true)
+    setView("processing")
+
+    try {
+      const response = await fetch(`/api/pay/qr/${token}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: trimmedPhone,
+          amount: payAmount,
+          description,
+          tableNo: tableEnabled ? normalizeTableNo(tableNo) : undefined,
+          items:
+            cart.length > 0
+              ? cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty }))
+              : undefined,
+        }),
+      })
+      if (response.ok) {
+        const data = await response.json()
+        setTransaction(data)
+        setPayerToken(data.payerToken ?? null)
+        startPolling(data.transactionId, data.payerToken ?? null)
+      } else {
+        const err = await response.json().catch(() => ({}))
+        toast({ variant: "destructive", title: "Payment failed", description: err.error || "Could not initiate payment." })
+        setView("input")
+        setIsProcessing(false)
+      }
+    } catch {
+      toast({ variant: "destructive", title: "Connection error", description: "Please check your internet connection." })
+      setView("input")
+      setIsProcessing(false)
+    }
+  }
+
+  const startPolling = (txId: string, payerTok: string | null) => {
+    const authHeaders = payerTok ? { "x-payer-token": payerTok } : undefined
+    let pollCount = 0
+    const maxPolls = 100
+    if (pollingRef.current) clearInterval(pollingRef.current)
+
+    const interval = setInterval(async () => {
+      pollCount++
+      if (pollCount > maxPolls) {
+        clearInterval(interval)
+        // Don't show "failed" — the payment may have succeeded but the callback
+        // was missed. Show "pending" so the customer knows to check their statement
+        // rather than thinking their money wasn't taken.
+        setIsProcessing(false)
+        setView("pending")
+        return
+      }
+      try {
+        // This endpoint actively queries the provider when status is awaiting_pin,
+        // catching missed callbacks in real time during the polling window.
+        const response = await fetch(`/api/pay/status/${txId}`, { headers: authHeaders })
+        if (response.ok) {
+          const data = await response.json()
+          if (data.status === "success" || data.status === "failed") {
+            clearInterval(interval)
+            const txRes = await fetch(`/api/transactions/${txId}`, { headers: authHeaders })
+            if (txRes.ok) setTransaction(await txRes.json())
+            setIsProcessing(false)
+            setView(data.status === "success" ? "success" : "failed")
+          }
+        }
+      } catch (error) {
+        console.error("Polling error:", error)
+      }
+    }, 3000)
+    pollingRef.current = interval
+  }
 
   const handleDownloadReceipt = async () => {
     const id = transaction?.id
@@ -186,187 +328,68 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
     }
   }
 
-  useEffect(() => {
-    const fetchMerchant = async () => {
-      try {
-        const response = await fetch(`/api/pay/qr/${token}`)
-        if (response.ok) {
-          const data = await response.json()
-          setMerchant(data)
-          const items: CatalogItem[] = (data.items ?? [])
-            .filter((i: any) => i.isActive)
-            .map((i: any) => ({ id: i.id, name: i.name, price: i.price, categoryId: i.categoryId }))
-          setCatalogItems(items)
-        } else {
-          setView("failed")
-        }
-      } catch (error) {
-        console.error("Failed to fetch merchant:", error)
-        setView("failed")
-      } finally {
-        setIsLoading(false)
-      }
-    }
-    fetchMerchant()
-  }, [token])
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    toast({ description: "Account number copied to clipboard" })
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  useEffect(() => {
-    return () => {
-      if (pollingInterval) clearInterval(pollingInterval)
-    }
-  }, [pollingInterval])
-
-  const handlePayment = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    const amountNum = parseFloat(amount)
-    if (isNaN(amountNum) || amountNum < 1) {
-      toast({ variant: "destructive", title: "Invalid Amount", description: "Please enter a valid amount (minimum 1 ETB)." })
-      return
-    }
-    if (!phone.trim()) {
-      toast({ variant: "destructive", title: "Phone Required", description: "Please provide your phone number." })
-      return
-    }
-    const trimmedPhone = phone.trim()
-    const isValidEthiopianPhone = /^(?:\+251|251|09)\d{7,10}$/.test(trimmedPhone)
-    if (!isValidEthiopianPhone) {
-      toast({ variant: "destructive", title: "Invalid Phone", description: "Please enter a valid Ethiopian phone number (e.g., 0912345678)." })
-      return
-    }
-    setIsProcessing(true)
-    setView("processing")
-
-    try {
-      const response = await fetch(`/api/pay/qr/${token}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          phone: trimmedPhone,
-          amount: amountNum,
-          description: description,
-          items:
-            cart.length > 0
-              ? cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty }))
-              : undefined,
-        })
-      })
-      if (response.ok) {
-        const data = await response.json()
-        setTransaction(data)
-        setPayerToken(data.payerToken ?? null)
-        startPolling(data.transactionId, data.payerToken ?? null)
-      } else {
-        const err = await response.json()
-        toast({ variant: "destructive", title: "Payment Failed", description: err.error || "Could not initiate payment." })
-        setView("input")
-        setIsProcessing(false)
-      }
-    } catch {
-      toast({ variant: "destructive", title: "Connection Error", description: "Please check your internet connection." })
-      setView("input")
-      setIsProcessing(false)
-    }
-  }
-
-  const startPolling = (txId: string, token: string | null) => {
-    const authHeaders = token ? { "x-payer-token": token } : undefined
-    let pollCount = 0
-    const maxPolls = 100
-
-    const interval = setInterval(async () => {
-      pollCount++
-      if (pollCount > maxPolls) {
-        clearInterval(interval);
-        // Don't show "failed" — the payment may have succeeded but the callback
-        // was missed. Show "pending" so the customer knows to check their statement
-        // rather than thinking their money wasn't taken.
-        setView("pending");
-        return;
-      }
-      try {
-        // This endpoint actively queries the provider when status is awaiting_pin,
-        // catching missed callbacks in real time during the polling window.
-        const response = await fetch(`/api/pay/status/${txId}`, { headers: authHeaders })
-        if (response.ok) {
-          const data = await response.json()
-          if (data.status === "success") {
-            clearInterval(interval)
-            const txRes = await fetch(`/api/transactions/${txId}`, { headers: authHeaders })
-            if (txRes.ok) setTransaction(await txRes.json())
-            setView("success")
-          } else if (data.status === "failed") {
-            clearInterval(interval)
-            const txRes = await fetch(`/api/transactions/${txId}`, { headers: authHeaders })
-            if (txRes.ok) setTransaction(await txRes.json())
-            setView("failed")
-          }
-        }
-      } catch (error) {
-        console.error("Polling error:", error)
-      }
-    }, 3000)
-    setPollingInterval(interval)
-  }
+  /* ───────────────────────── Loading / invalid ───────────────────────── */
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FDFBF7]">
-        <Loader2 className="w-8 h-8 animate-spin text-amber-500" />
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-4 bg-[#F7F3EC]">
+        <div className="w-14 h-14 rounded-full bg-amber-900 flex items-center justify-center shadow-md">
+          <img src="/niblogo.png" alt="NIB" className="w-9 h-9 object-contain" />
+        </div>
+        <Loader2 className="w-5 h-5 animate-spin text-[#b4760f]" />
       </div>
     )
   }
 
   if (view === "failed" && !merchant) {
     return (
-      <div className="min-h-screen bg-white flex flex-col items-center justify-center p-6 text-center stack-y-4">
+      <div className="min-h-dvh bg-[#F7F3EC] flex flex-col items-center justify-center p-6 text-center stack-y-4">
         <div className="w-16 h-16 rounded-full bg-rose-50 flex items-center justify-center text-rose-600 mb-2">
           <XCircle className="w-8 h-8" />
         </div>
-        <h1 className="text-xl font-bold text-slate-800">Invalid Payment Link</h1>
+        <h1 className="text-xl font-bold text-slate-800">Invalid payment link</h1>
         <p className="text-sm text-slate-500 max-w-xs">This QR code is no longer active or is invalid.</p>
       </div>
     )
   }
 
+  /* ───────────────────────── Success ───────────────────────── */
+
   if (view === "success") {
-    const transactionAmount = parseFloat(String(transaction?.amount || amount || 0)).toFixed(2)
+    const transactionAmount = parseFloat(String(transaction?.amount || payAmount || 0)).toFixed(2)
     const transactionDate = new Date(transaction?.timestamp || new Date()).toLocaleString("en-GB", {
       day: "2-digit", month: "short", year: "numeric",
-      hour: "2-digit", minute: "2-digit", hour12: false
+      hour: "2-digit", minute: "2-digit", hour12: false,
     })
     const qrData = `TXN:${transaction?.transactionReference || "N/A"}|AMT:${transactionAmount}|DATE:${transactionDate}|FROM:${phone}|TO:${merchant?.name || "N/A"}`
 
     return (
-      <div className="min-h-screen flex flex-col bg-gray-100">
-        <div className="relative bg-linear-to-br from-amber-400 via-amber-500 to-orange-500 px-6 pt-14 pb-24 flex flex-col items-center text-center overflow-hidden">
-          <div className="absolute -top-6 -left-6 w-24 h-24 rounded-full bg-orange-400/40" />
-          <div className="absolute top-4 right-0 w-20 h-20 rounded-full bg-amber-300/30" />
-          <div className="absolute -bottom-2 right-8 w-14 h-14 rounded-full bg-orange-600/20" />
-          <div className="relative z-10 mb-5">
-            <div className="w-20 h-20 rounded-full bg-white/25 flex items-center justify-center">
+      <div className="min-h-dvh flex flex-col bg-[#F7F3EC]">
+        <div className="relative bg-[linear-gradient(135deg,#fffaf0_0%,#fdf1d4_45%,#f8d98a_100%)] px-6 pt-14 pb-24 flex flex-col items-center text-center overflow-hidden">
+          <div className="absolute -top-10 -left-10 w-40 h-40 rounded-full bg-white/50 blur-2xl" />
+          <div className="absolute top-6 -right-8 w-32 h-32 rounded-full bg-[#f8b513]/20 blur-2xl" />
+          <div className="relative z-10 mb-5 animate-in zoom-in-50 duration-500">
+            <div className="w-20 h-20 rounded-full bg-emerald-400/15 flex items-center justify-center ring-1 ring-emerald-300/30">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center shadow-lg">
                 <CheckCircle2 className="w-9 h-9 text-emerald-500" />
               </div>
             </div>
           </div>
-          <h1 className="relative z-10 text-white font-black text-2xl mb-1">Successful!</h1>
-          <p className="relative z-10 text-white font-bold text-sm">Thank You for Banking with NIB!</p>
+          <p className="relative z-10 text-[#754319]/70 text-xs font-semibold uppercase tracking-[0.2em]">Payment successful</p>
+          <h1 className="relative z-10 mt-2 text-[#3b2410] font-black text-4xl tracking-tight">
+            <span className="text-lg font-bold text-[#754319]/60 mr-1.5 align-middle">ETB</span>
+            {formatEtb(parseFloat(transactionAmount))}
+          </h1>
+          <p className="relative z-10 mt-2 text-[#754319]/80 text-sm">Thank you for banking with Nib</p>
         </div>
 
-        <div className="flex-1 flex flex-col pb-4">
-          <div className="-mt-12 mx-4 bg-white rounded-3xl shadow-lg overflow-hidden">
+        <div className="flex-1 flex flex-col pb-6">
+          <div className="-mt-14 mx-4 bg-white rounded-[28px] shadow-xl shadow-amber-950/10 overflow-hidden">
             <div className="px-5 pt-6 stack-y-3">
               {[
                 { label: "From", value: phone },
                 { label: "To", value: merchant?.name || "N/A" },
+                ...(tableEnabled && tableNo ? [{ label: "Table", value: tableNo }] : []),
                 { label: "Account", value: merchant?.accountNumber || "N/A" },
                 { label: "Date", value: transactionDate },
                 { label: "Reference", value: transaction?.transactionReference || "N/A" },
@@ -379,7 +402,6 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               <Separator />
               {[
                 { label: "Amount", value: `ETB ${transactionAmount}` },
-                { label: "Amount Credited", value: "ETB 0.00" },
                 { label: "Service Charge", value: "ETB 0.00" },
                 { label: "Tax", value: "ETB 0.00" },
               ].map(({ label, value }) => (
@@ -391,46 +413,36 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               <Separator />
               <div className="flex justify-between items-center pb-1">
                 <span className="font-bold text-gray-900 text-sm">Total Debited</span>
-                <span className="font-bold text-amber-500">ETB {transactionAmount}</span>
+                <span className="font-bold text-[#b4760f]">ETB {transactionAmount}</span>
               </div>
             </div>
 
             <div className="flex justify-center py-5 px-5">
               <div className="bg-gray-50 rounded-2xl p-4 border border-gray-100">
-                <QRCodeSVG value={qrData} size={150} level="H" />
+                <QRCodeSVG value={qrData} size={140} level="H" />
               </div>
             </div>
 
-            <div className="px-5 pb-4">
+            <div className="px-5 pb-6">
               <Button
-                className="w-full h-12 rounded-2xl bg-amber-400 hover:bg-amber-500 text-white font-bold"
+                className={`w-full h-13 rounded-2xl font-bold ${GOLD_BUTTON} hover:opacity-95`}
                 onClick={handleDownloadReceipt}
                 disabled={downloadingReceipt}
               >
                 {downloadingReceipt ? (
-                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Generating...</>
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Generating…</>
                 ) : (
                   <><Receipt className="mr-2 h-4 w-4" />View Receipt</>
                 )}
               </Button>
-            </div>
-
-            <div className="flex items-center justify-center gap-3 px-5 pb-6">
-              <div className="w-10 h-10 rounded-full overflow-hidden bg-amber-900 border-2 border-amber-700 flex items-center justify-center shadow-xs">
-                <img src="/niblogo.png" alt="NIB" className="w-7 h-7 object-contain" />
-              </div>
-              <div className="text-left">
-                <p className="font-bold text-gray-900 text-sm">Nib International Bank</p>
-                <p className="text-gray-400 text-xs">Committed to Service Excellence</p>
-              </div>
             </div>
           </div>
 
           <div className="px-4 mt-4">
             <Button
               variant="outline"
-              className="w-full h-14 rounded-3xl border border-amber-200 text-amber-500 font-bold text-base bg-white hover:bg-amber-50"
-              onClick={() => { setView("input"); setAmount(""); setPhone(""); setDescription(""); setCart([]); setItemQuery("") }}
+              className="w-full h-14 rounded-2xl border border-amber-200 text-[#754319] font-bold text-base bg-white hover:bg-amber-50"
+              onClick={resetForNewPayment}
             >
               Done
             </Button>
@@ -440,545 +452,537 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
     )
   }
 
-  /* ─────────────────────────────────────────────
-     INPUT / PROCESSING / FAILED  (shared layout)
-  ───────────────────────────────────────────── */
-  return (
-    <div className="min-h-screen bg-[#F7F5F0] flex flex-col">
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-md mx-auto p-4 pb-10 stack-y-4">
+  /* ───────────────────────── Processing / failed / pending ───────────────────────── */
 
-          {/* ── Merchant card: NIB branding + merchant info ── */}
-          {merchant && (view === "input" || view === "processing") && (
-            <div className="bg-white rounded-2xl px-4 py-3.5 flex items-center gap-3 shadow-xs border border-slate-100">
-              {/* NIB Bank */}
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="w-9 h-9 rounded-full overflow-hidden bg-amber-900 border border-amber-800 flex items-center justify-center shadow-xs">
-                  <img src="/niblogo.png" alt="NIB" className="w-6 h-6 object-contain" />
-                </div>
-                <div>
-                  <p className="text-[8px] font-bold uppercase tracking-widest text-amber-800/50 leading-none">Powered by</p>
-                  <p className="text-xs font-bold text-amber-900 leading-tight mt-0.5">Nib Bank</p>
+  if (view !== "input") {
+    return (
+      <div className="min-h-dvh bg-[#F7F3EC] flex flex-col">
+        <div className="max-w-md w-full mx-auto p-4 pt-6 stack-y-4 flex-1">
+          {merchant && <MerchantStrip merchant={merchant} tableNo={tableEnabled ? tableNo : null} />}
+
+          {view === "processing" && (
+            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 p-8 text-center stack-y-6 animate-in fade-in zoom-in-95 duration-500">
+              <div className="relative mx-auto w-24 h-24">
+                <div className="absolute inset-0 rounded-full bg-amber-200/60 animate-ping" style={{ animationDuration: "1.6s" }} />
+                <div className="absolute inset-2 rounded-full bg-amber-100/80 animate-ping" style={{ animationDuration: "1.6s", animationDelay: "0.3s" }} />
+                <div className="relative w-full h-full rounded-full bg-[#2b1709] flex items-center justify-center shadow-lg">
+                  <Phone className="w-9 h-9 text-amber-300" />
                 </div>
               </div>
 
-              <div className="h-9 w-px bg-slate-100 mx-1 shrink-0" />
+              <div className="stack-y-2">
+                <h2 className="text-xl font-black text-slate-800">Check your phone</h2>
+                <p className="text-sm text-slate-500 leading-relaxed max-w-[270px] mx-auto">
+                  We sent a prompt to <span className="font-bold text-slate-700">{phone}</span>. Enter your PIN to approve
+                  the payment.
+                </p>
+              </div>
 
-              {/* Merchant */}
-              <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center overflow-hidden border border-amber-100 shadow-xs shrink-0">
-                  {merchant.logoUrl ? (
-                    <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
-                  ) : (
-                    <span className="text-amber-700 font-black text-base uppercase">{merchant.name?.charAt(0)}</span>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="font-bold text-slate-900 text-sm truncate">{merchant.name}</p>
-                  <div className="flex items-center gap-1 mt-0.5">
-                    <CheckCircle2 className="w-3 h-3 text-amber-500 shrink-0" />
-                    <span className="text-xs text-amber-600 font-semibold">Verified Merchant</span>
-                  </div>
-                </div>
+              <div className="bg-[#fbf6ec] rounded-2xl px-4 py-3.5 border border-amber-100 flex items-center justify-between">
+                <span className="text-sm text-slate-600 truncate">Paying {merchant?.name}</span>
+                <span className="font-black text-slate-800 text-sm shrink-0 ml-2">ETB {formatEtb(payAmount)}</span>
+              </div>
+
+              <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#b4760f] bg-amber-50 border border-amber-100 px-5 py-2.5 rounded-full w-fit mx-auto">
+                <Clock className="w-3.5 h-3.5" />
+                Waiting for your PIN…
               </div>
             </div>
           )}
 
-          {/* ── INPUT VIEW ── */}
-          {view === "input" && (
-            <div className="stack-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
-
-              <form onSubmit={handlePayment} className="stack-y-3">
-
-                {/* Phone Number */}
-                <div className="bg-white rounded-2xl border border-slate-100 shadow-xs overflow-hidden">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-4 pt-3.5 pb-0">Phone Number</p>
-                  <div className="flex items-center px-3 pb-3 pt-2 gap-2.5">
-                    <Phone className="w-4 h-4 text-amber-500 shrink-0" />
-                    <input
-                      type="tel"
-                      placeholder="0912345678"
-                      value={phone}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/[^\d+]/g, "")
-                        if (val.length <= 13) setPhone(val)
-                      }}
-                      required
-                      className="flex-1 bg-transparent border-none outline-hidden font-medium text-slate-800 text-sm placeholder:text-slate-400/30"
-                    />
-                    {phone && (
-                      <button
-                        type="button"
-                        onClick={() => setPhone("")}
-                        className="text-slate-300 hover:text-slate-500 transition-colors"
-                        aria-label="Clear phone"
-                      >
-                        <XCircle className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
+          {view === "failed" && merchant && (
+            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 px-6 py-8 text-center stack-y-5 animate-in zoom-in-95 duration-500">
+              <div className="w-20 h-20 rounded-full bg-rose-50 flex items-center justify-center mx-auto border border-rose-100">
+                <XCircle className="w-10 h-10 text-rose-500" />
+              </div>
+              <div className="stack-y-1.5">
+                <h2 className="text-2xl font-black text-slate-800">Payment failed</h2>
+                <p className="text-sm text-slate-500">We couldn&apos;t process your payment this time.</p>
+              </div>
+              {transaction?.userCredentials?.providerDetails && (
+                <div className="bg-rose-50 border border-rose-100 rounded-xl px-4 py-3 text-left">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-rose-400 mb-1">Reason</p>
+                  <p className="text-sm text-rose-700 font-medium">{transaction.userCredentials.providerDetails}</p>
                 </div>
+              )}
+              <button
+                className={`w-full h-14 rounded-2xl font-bold text-base flex items-center justify-center gap-2 ${GOLD_BUTTON}`}
+                onClick={() => {
+                  // Keep everything they entered; they only need to approve again.
+                  setView("input")
+                  goTo("order", "back")
+                }}
+              >
+                Try again <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-                {/* Payment Method */}
-                <div className="bg-white rounded-2xl border border-slate-100 shadow-xs overflow-hidden">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-4 pt-3.5 pb-0">Payment Method</p>
-                  <div className="flex items-center px-3 pb-3 pt-2">
-                    <Select value={paymentMethod} onValueChange={setPaymentMethod}>
-                      <SelectTrigger className="border-none shadow-none h-auto p-0 font-medium text-slate-800 text-sm focus:ring-0 focus:ring-offset-0 flex-1">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-xl border-slate-100">
-                        <SelectItem value="BANK" className="rounded-lg py-2.5">
-                          <div className="flex items-center gap-2">
-                            <Building className="w-4 h-4 text-amber-500" />
-                            <span className="font-medium">Nib Bank</span>
-                          </div>
-                        </SelectItem>
-                        <SelectItem value="TELEBIRR" disabled className="rounded-lg py-2.5 opacity-50">
-                          <div className="flex items-center gap-2">
-                            <Wallet className="w-4 h-4 text-slate-400" />
-                            <span>Telebirr</span>
-                            <Badge variant="secondary" className="h-4 px-1 text-[9px] uppercase tracking-wider">Soon</Badge>
-                          </div>
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
+          {view === "pending" && merchant && (
+            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 px-6 py-8 text-center stack-y-5 animate-in zoom-in-95 duration-500">
+              <div className="w-20 h-20 rounded-full bg-amber-50 flex items-center justify-center mx-auto border border-amber-100">
+                <Clock className="w-10 h-10 text-amber-500" />
+              </div>
+              <div className="stack-y-1.5">
+                <h2 className="text-2xl font-black text-slate-800">Payment pending</h2>
+                <p className="text-sm text-slate-500">
+                  We haven&apos;t received a confirmation yet. If your PIN was accepted, the payment will be reflected shortly.
+                </p>
+              </div>
+              <div className="bg-amber-50 border border-amber-100 rounded-xl px-4 py-3 text-left">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-1">What to do</p>
+                <p className="text-sm text-slate-600">
+                  Check your bank statement or contact Nib Bank if the amount was debited but not confirmed here.
+                </p>
+              </div>
+              <button className={`w-full h-14 rounded-2xl font-bold text-base ${GOLD_BUTTON}`} onClick={resetForNewPayment}>
+                Back to payment
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  /* ───────────────────────── Input wizard ───────────────────────── */
+
+  const title = step === "review" ? (askTable ? "Select table" : "Review & pay") : STEP_TITLES[step]
+  const isLastStep = stepIndex === steps.length - 1
+  const slideClass =
+    direction === "forward" ? "animate-in fade-in slide-in-from-right-8 duration-300" : "animate-in fade-in slide-in-from-left-8 duration-300"
+
+  return (
+    <div className="min-h-dvh bg-[#F7F3EC] flex flex-col">
+      {/* ── Header: stays put while the page scrolls ── */}
+      <header className="sticky top-0 z-30 rounded-b-[28px] bg-[linear-gradient(135deg,#fffaf0_0%,#fdf1d4_45%,#f8d98a_100%)] px-5 pt-[max(env(safe-area-inset-top),12px)] pb-5 text-[#3b2410] shadow-md shadow-amber-900/10 border-b border-[#f8b513]/20">
+        <div className="max-w-md mx-auto">
+          <div className="flex items-center justify-between h-10">
+            {stepIndex > 0 ? (
+              <button
+                type="button"
+                onClick={goBack}
+                className="-ml-2 flex h-10 w-10 items-center justify-center rounded-full text-[#5b371f] hover:bg-[#754319]/10 active:scale-95 transition"
+                aria-label="Back"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full bg-amber-900 flex items-center justify-center shadow-xs">
+                  <img src="/niblogo.png" alt="" className="w-5 h-5 object-contain" />
                 </div>
+                <span className="text-sm font-bold tracking-wide text-[#5b371f]">Nib Bank</span>
+              </div>
+            )}
+            <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#754319]/60">
+              {stepIndex + 1} / {steps.length}
+            </span>
+          </div>
 
-                {/* Merchant Account Number */}
-                {merchant?.accountNumber && (
-                  <div className="bg-white rounded-2xl border border-slate-100 shadow-xs overflow-hidden">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-4 pt-3.5 pb-0">Merchant Account Number</p>
-                    <div className="flex items-center px-3 pb-3 pt-2 gap-2.5">
-                      <CreditCard className="w-4 h-4 text-amber-500 shrink-0" />
-                      <span className="flex-1 font-mono font-medium text-slate-800 text-sm">{merchant.accountNumber}</span>
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard(merchant.accountNumber)}
-                        className="text-slate-300 hover:text-amber-500 transition-colors"
-                        aria-label="Copy account number"
-                      >
-                        {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-                      </button>
+          <div className="mt-3 flex gap-1.5" aria-hidden>
+            {steps.map((s, i) => (
+              <div key={s} className="h-1 flex-1 rounded-full bg-[#754319]/12 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-linear-to-r from-[#f8b513] to-[#754319] transition-all duration-500"
+                  style={{ width: i <= stepIndex ? "100%" : "0%" }}
+                />
+              </div>
+            ))}
+          </div>
+
+          <h1 key={`title-${step}`} className={`mt-4 text-2xl font-black tracking-tight ${slideClass}`}>
+            {title}
+          </h1>
+        </div>
+      </header>
+
+      {/* ── Step body ── */}
+      <main className="flex-1">
+        <form
+          className="max-w-md mx-auto px-4 pt-4 pb-32"
+          onSubmit={(e) => {
+            e.preventDefault()
+            goNext()
+          }}
+        >
+          <div key={step} className={slideClass}>
+            {step === "merchant" && merchant && (
+              <div className="stack-y-3">
+                <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 pt-8 pb-6 text-center">
+                  <div className="mx-auto w-24 h-24 rounded-full p-[3px] bg-linear-to-br from-[#f4db9f] via-[#f8b513] to-[#754319] shadow-lg shadow-amber-900/20">
+                    <div className="w-full h-full rounded-full bg-white flex items-center justify-center overflow-hidden">
+                      {merchant.logoUrl ? (
+                        <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
+                      ) : (
+                        <span className="text-[#754319] font-black text-3xl uppercase">{merchant.name?.charAt(0)}</span>
+                      )}
                     </div>
                   </div>
-                )}
+                  <h2 className="mt-4 text-xl font-black text-slate-900">{merchant.name}</h2>
+                  <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                    <BadgeCheck className="w-3.5 h-3.5" /> Verified merchant
+                  </div>
 
-                {/* Description — pill-based cart + note + item search (matching dashboard modal) */}
-                <div className="stack-y-1.5">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-1">Description</p>
-
-                  {catalogItems.length > 0 ? (
-                    <>
-                      <div
-                        ref={descriptionFieldRef}
-                        onClick={() => itemSearchInputRef.current?.focus()}
-                        className="flex min-h-[46px] flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 transition-all focus-within:border-slate-300 focus-within:ring-2 focus-within:ring-slate-200 shadow-xs cursor-text"
-                      >
-                        {cart.map((line) => (
-                          <div
-                            key={line.itemId}
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 py-0.5 pl-2 pr-1 text-[11px] text-amber-900 shadow-xs"
-                          >
-                            <span className="max-w-[90px] truncate font-medium">{line.name}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty({ id: line.itemId, name: line.name, price: line.price, categoryId: null }, line.qty - 1)}
-                              className="flex h-4 w-4 items-center justify-center rounded-full text-amber-600 hover:bg-amber-100 transition-colors"
-                              aria-label={`Decrease ${line.name} quantity`}
-                            >
-                              <Minus className="h-2.5 w-2.5" />
-                            </button>
-                            <span className="min-w-[10px] text-center font-semibold">{line.qty}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty({ id: line.itemId, name: line.name, price: line.price, categoryId: null }, line.qty + 1)}
-                              className="flex h-4 w-4 items-center justify-center rounded-full text-amber-600 hover:bg-amber-100 transition-colors"
-                              aria-label={`Increase ${line.name} quantity`}
-                            >
-                              <Plus className="h-2.5 w-2.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateCartQty({ id: line.itemId, name: line.name, price: line.price, categoryId: null }, 0)}
-                              className="flex h-4 w-4 items-center justify-center rounded-full text-amber-600 hover:bg-rose-100 hover:text-rose-600 transition-colors"
-                              aria-label={`Remove ${line.name}`}
-                            >
-                              <X className="h-2.5 w-2.5" />
-                            </button>
-                          </div>
-                        ))}
-                        <div className="flex min-w-[100px] flex-1 items-center gap-1.5">
-                          {cart.length === 0 && <FileText className="h-4 w-4 shrink-0 text-amber-500 ml-1" />}
-                          <input
-                            ref={itemSearchInputRef}
-                            type="text"
-                            placeholder={cart.length === 0 ? "Order #1022, or search your items…" : "Add more…"}
-                            className="h-6 min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-700 outline-hidden placeholder:text-slate-400"
-                            value={itemQuery}
-                            onChange={(e) => {
-                              const val = e.target.value
-                              setItemQuery(val)
-                              setShowItemSuggestions(true)
-                              applyCartToForm(cart, val)
-                            }}
-                            onFocus={() => {
-                              updateItemPickerPosition()
-                              setShowItemSuggestions(true)
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Backspace" && itemQuery === "" && cart.length > 0) {
-                                removeLastCartItem()
-                              }
-                            }}
-                          />
-                          {itemQuery && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setItemQuery("")
-                                applyCartToForm(cart, "")
-                                itemSearchInputRef.current?.focus()
-                              }}
-                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-300 hover:text-slate-600 transition-colors mr-1"
-                              aria-label="Clear search"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
+                  {merchant.accountNumber && (
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(merchant.accountNumber)}
+                      className="mt-6 w-full flex items-center justify-between rounded-2xl bg-[#fbf6ec] border border-amber-100 px-4 py-3.5 active:scale-[0.99] transition"
+                      aria-label="Copy account number"
+                    >
+                      <div className="text-left">
+                        <p className="text-[10px] font-bold uppercase tracking-widest text-[#754319]/50">Account number</p>
+                        <p className="mt-0.5 font-mono text-base font-semibold tracking-wider text-slate-800">{merchant.accountNumber}</p>
                       </div>
+                      {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4 text-[#754319]/50" />}
+                    </button>
+                  )}
 
-                      {catalogItems.length > 0 &&
-                        showItemSuggestions &&
-                        itemPickerStyle &&
-                        typeof document !== "undefined" &&
-                        createPortal(
-                          <div
-                            ref={itemPickerDropdownRef}
-                            style={itemPickerStyle}
-                            className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg"
-                          >
-                            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-3 py-1.5">
-                              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Select items</span>
-                              <button
-                                type="button"
-                                onClick={() => setShowItemSuggestions(false)}
-                                className="flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-                                aria-label="Close item list"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            <div className="max-h-56 overflow-y-auto">
-                              {filteredCatalogItems.length === 0 ? (
-                                <p className="px-3 py-2 text-xs text-slate-400">No matching items.</p>
-                              ) : (
-                                filteredCatalogItems.map((item) => {
-                                  const line = cart.find((c) => c.itemId === item.id)
-                                  return (
-                                    <div
-                                      key={item.id}
-                                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-amber-50/60 transition-colors"
-                                    >
-                                      <label className="flex flex-1 min-w-0 items-center gap-2 cursor-pointer">
-                                        <Checkbox
-                                          checked={!!line}
-                                          onCheckedChange={(checked) => updateCartQty(item, checked ? 1 : 0)}
-                                        />
-                                        <span className="truncate text-slate-700">
-                                          {item.name}{" "}
-                                          <span className="font-semibold text-[#754319]">ETB {item.price.toLocaleString()}</span>
-                                        </span>
-                                      </label>
-                                      {line && (
-                                        <div className="flex shrink-0 items-center gap-1">
-                                          <button
-                                            type="button"
-                                            onClick={() => updateCartQty(item, line.qty - 1)}
-                                            className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-white transition-colors"
-                                            aria-label={`Decrease ${item.name} quantity`}
-                                          >
-                                            <Minus className="h-3 w-3" />
-                                          </button>
-                                          <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            value={line.qty}
-                                            onChange={(e) => {
-                                              const digits = e.target.value.replace(/\D/g, "")
-                                              if (digits === "") return
-                                              updateCartQty(item, Math.max(1, Math.min(999, Number(digits))))
-                                            }}
-                                            className="h-5 w-8 rounded border border-slate-200 text-center text-xs"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() => updateCartQty(item, line.qty + 1)}
-                                            className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-white transition-colors"
-                                            aria-label={`Increase ${item.name} quantity`}
-                                          >
-                                            <Plus className="h-3 w-3" />
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  )
-                                })
-                              )}
-                            </div>
-                          </div>,
-                          document.body
-                        )}
-                    </>
+                  {tableFromLink && tableNo && (
+                    <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#2b1709] px-4 py-3 text-white">
+                      <span className="flex items-center gap-2 text-sm text-amber-100/80">
+                        <UtensilsCrossed className="w-4 h-4" /> Table
+                      </span>
+                      <span className="text-lg font-black">{tableNo}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-white rounded-2xl shadow-xs border border-slate-100 px-4 py-3.5">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Pay with</p>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div className="flex items-center gap-2 rounded-xl border-2 border-[#f8b513] bg-amber-50/50 px-3 py-2.5">
+                      <span className="text-sm font-bold text-slate-800">Nib Bank</span>
+                      <CheckCircle2 className="ml-auto w-4 h-4 text-[#f8b513]" />
+                    </div>
+                    <div className="flex items-center gap-2 rounded-xl border border-slate-100 px-3 py-2.5 opacity-50">
+                      <Wallet className="w-4 h-4 text-slate-400" />
+                      <span className="text-sm text-slate-500">Telebirr</span>
+                      <span className="ml-auto text-[9px] font-bold uppercase tracking-wider text-slate-400">Soon</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step === "phone" && (
+              <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-5 py-6">
+                <div
+                  className={`flex items-center gap-3 rounded-2xl border-2 px-4 h-16 transition-colors ${
+                    stepError ? "border-rose-300 bg-rose-50/30" : "border-slate-100 focus-within:border-[#f8b513] bg-[#fdfbf7]"
+                  }`}
+                >
+                  <Phone className="w-5 h-5 text-[#b4760f] shrink-0" />
+                  <input
+                    ref={inputRef}
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    enterKeyHint="next"
+                    placeholder="09 1234 5678"
+                    aria-label="Phone number"
+                    value={phone}
+                    onChange={(e) => {
+                      setStepError(null)
+                      const val = e.target.value.replace(/[^\d+]/g, "")
+                      if (val.length <= 13) setPhone(val)
+                    }}
+                    className="flex-1 min-w-0 bg-transparent text-xl font-bold tracking-wide text-slate-900 outline-hidden placeholder:text-slate-300 placeholder:font-medium"
+                  />
+                  {phone && (
+                    <button
+                      type="button"
+                      onClick={() => setPhone("")}
+                      className="text-slate-300 hover:text-slate-500 transition-colors"
+                      aria-label="Clear phone"
+                    >
+                      <XCircle className="w-5 h-5" />
+                    </button>
+                  )}
+                </div>
+                <p className="mt-3 px-1 text-xs text-slate-500">A USSD prompt will be sent to this number.</p>
+              </div>
+            )}
+
+            {step === "order" && (
+              <div className="stack-y-3">
+                {/* Amount */}
+                <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 py-5 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                    {hasCatalog ? "Total" : "Amount"}
+                  </p>
+                  {hasCatalog ? (
+                    <p className="mt-1 text-4xl font-black tracking-tight text-slate-900">
+                      <span className="text-base font-bold text-slate-400 mr-1.5 align-middle">ETB</span>
+                      {formatEtb(cartTotal)}
+                    </p>
                   ) : (
-                    <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-xs">
-                      <FileText className="w-4 h-4 text-amber-500 shrink-0" />
+                    <div className="mt-1 flex items-baseline justify-center gap-2">
+                      <span className="text-lg font-bold text-slate-400">ETB</span>
                       <input
+                        ref={inputRef}
                         type="text"
-                        placeholder="Order #1022"
-                        value={description}
-                        onChange={(e) => { if (e.target.value.length <= DESCRIPTION_MAX_LENGTH) setDescription(e.target.value) }}
-                        className="flex-1 bg-transparent border-none outline-hidden font-medium text-slate-800 text-sm placeholder:text-slate-400/60"
+                        inputMode="decimal"
+                        enterKeyHint="next"
+                        placeholder="0.00"
+                        value={amount}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          if (val === "" || AMOUNT_PATTERN.test(val)) {
+                            setStepError(null)
+                            setAmount(val)
+                          }
+                        }}
+                        // Grows with the digits so "ETB" stays snug against the number.
+                        style={{ width: `${Math.max(amount.length, 4) * 0.62}em` }}
+                        className="bg-transparent text-5xl font-black tracking-tight tabular-nums text-slate-900 outline-hidden placeholder:text-slate-200 max-w-[75%]"
+                        aria-label="Amount in ETB"
                       />
                     </div>
                   )}
                 </div>
 
-                {/* Amount — matched to description sizing, readonly when items configured */}
-                <div className="stack-y-1.5">
-                  <div className="flex items-center justify-between px-1">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Amount</p>
-                    {catalogItems.length > 0 && (
-                      <span className="text-[9px] font-medium text-slate-400">Calculated from items</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-xs">
-                    <Wallet className="w-4 h-4 text-amber-500 shrink-0" />
-                    <input
-                      autoFocus={catalogItems.length === 0}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      value={amount}
-                      readOnly={catalogItems.length > 0}
-                      onChange={(e) => {
-                        if (catalogItems.length > 0) return
-                        const val = e.target.value
-                        if (val === "" || /^([1-9]\d{0,5})(\.\d{0,2})?$/.test(val)) setAmount(val)
-                      }}
-                      className={`flex-1 bg-transparent border-none outline-hidden font-medium text-slate-800 text-sm placeholder:text-slate-400/60 ${catalogItems.length > 0 ? "text-slate-500 cursor-not-allowed" : ""}`}
-                    />
-                    <span className="text-xs font-semibold text-slate-400/80 shrink-0">ETB</span>
-                  </div>
-                </div>
-
-                {/* Pay Button */}
-                <button
-                  type="submit"
-                  disabled={isProcessing || !phone || !amount}
-                  className="w-full h-14 mt-1 rounded-2xl bg-[linear-gradient(135deg,#f4db9f_0%,#f8b513_55%,#754319_140%)] text-white font-bold text-base shadow-xl shadow-amber-950/20 hover:shadow-2xl hover:shadow-amber-950/30 transition-all duration-300 flex items-center justify-center px-5 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isProcessing ? (
-                    <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                  ) : (
-                    <span>Pay</span>
-                  )}
-                </button>
-
-      
-              </form>
-            </div>
-          )}
-
-          {/* ── PROCESSING VIEW ── */}
-          {view === "processing" && (
-            <div className="stack-y-4 animate-in fade-in zoom-in-95 duration-500">
-              <div className="bg-white rounded-3xl border border-slate-100 shadow-xs p-8 text-center stack-y-6">
-
-                {/* Animated spinner */}
-                <div className="relative mx-auto w-24 h-24">
-                  <div className="absolute inset-0 rounded-full bg-amber-200/60 animate-ping" style={{ animationDuration: "1.6s" }} />
-                  <div className="absolute inset-2 rounded-full bg-amber-100/80 animate-ping" style={{ animationDuration: "1.6s", animationDelay: "0.3s" }} />
-                  <div className="relative w-full h-full rounded-full bg-amber-50 border border-amber-100 flex items-center justify-center shadow-xs">
-                    <Loader2 className="w-10 h-10 animate-spin text-amber-500" />
-                  </div>
-                </div>
-
-                <div className="stack-y-2">
-                  <h2 className="text-xl font-black text-slate-800">Pushing USSD Request</h2>
-                  <p className="text-sm text-slate-500 leading-relaxed max-w-[270px] mx-auto">
-                    Please check your phone{" "}
-                    <span className="font-bold text-slate-700">({phone})</span>
-                    {" "}and enter your PIN to authorize the payment.
-                  </p>
-                </div>
-
-                {/* Amount summary */}
-                <div className="bg-amber-50 rounded-2xl px-4 py-3.5 border border-amber-100/70 flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-sm text-slate-600">
-                    <FileText className="w-4 h-4 text-amber-500 shrink-0" />
-                    <span>You are paying</span>
-                    <span className="font-bold text-slate-800">{merchant?.name}</span>
-                  </div>
-                  <span className="font-bold text-slate-800 text-sm shrink-0 ml-2">
-                    ETB {parseFloat(amount || "0").toFixed(2)}
-                  </span>
-                </div>
-
-                {/* Awaiting badge */}
-                <div className="flex items-center justify-center gap-2 text-xs font-bold text-amber-600 bg-amber-50 border border-amber-100 px-5 py-2.5 rounded-full w-fit mx-auto">
-                  <Clock className="w-3.5 h-3.5" />
-                  Awaiting PIN entry...
-                </div>
-              </div>
-
-              <p className="text-center text-xs text-slate-400 flex items-center justify-center gap-1.5">
-                <Lock className="w-3 h-3" />
-                Secured by Nib Bank
-              </p>
-            </div>
-          )}
-
-          {/* ── FAILED VIEW ── */}
-          {view === "failed" && merchant && (
-            <div className="animate-in zoom-in-95 duration-500 stack-y-4">
-              {/* Branding header */}
-              <div className="bg-white rounded-2xl px-4 py-3.5 flex items-center gap-3 shadow-xs border border-slate-100">
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="w-9 h-9 rounded-full overflow-hidden bg-amber-900 border border-amber-800 flex items-center justify-center shadow-xs">
-                    <img src="/niblogo.png" alt="NIB" className="w-6 h-6 object-contain" />
-                  </div>
-                  <div>
-                    <p className="text-[8px] font-bold uppercase tracking-widest text-amber-800/50 leading-none">Powered by</p>
-                    <p className="text-xs font-bold text-amber-900 leading-tight mt-0.5">Nib Bank</p>
-                  </div>
-                </div>
-                <div className="h-9 w-px bg-slate-100 mx-1 shrink-0" />
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center overflow-hidden border border-amber-100 shadow-xs shrink-0">
-                    {merchant.logoUrl ? (
-                      <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
-                    ) : (
-                      <span className="text-amber-700 font-black text-base uppercase">{merchant.name?.charAt(0)}</span>
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-bold text-slate-900 text-sm truncate">{merchant.name}</p>
-                    <div className="flex items-center gap-1 mt-0.5">
-                      <CheckCircle2 className="w-3 h-3 text-amber-500 shrink-0" />
-                      <span className="text-xs text-amber-600 font-semibold">Verified Merchant</span>
+                {/* Menu: scrolls inside its own box */}
+                {hasCatalog && (
+                  <div className="bg-white rounded-[24px] shadow-xs border border-slate-100 overflow-hidden">
+                    <div className="p-3 border-b border-slate-100">
+                      <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 h-11">
+                        <Search className="w-4 h-4 text-slate-400" />
+                        <input
+                          type="search"
+                          placeholder="Search"
+                          value={itemQuery}
+                          onChange={(e) => setItemQuery(e.target.value)}
+                          className="flex-1 min-w-0 bg-transparent text-sm text-slate-800 outline-hidden placeholder:text-slate-400"
+                        />
+                        {itemQuery && (
+                          <button type="button" onClick={() => setItemQuery("")} aria-label="Clear search">
+                            <X className="w-4 h-4 text-slate-400" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Failure card */}
-              <div className="bg-white rounded-3xl border border-slate-100 shadow-xs px-6 py-8 text-center stack-y-5">
-                <div className="w-20 h-20 rounded-full bg-rose-50 flex items-center justify-center mx-auto border border-rose-100">
-                  <XCircle className="w-10 h-10 text-rose-500" />
-                </div>
-                <div className="stack-y-1.5">
-                  <h2 className="text-2xl font-black text-slate-800">Payment Failed</h2>
-                  <p className="text-sm text-slate-500">We couldn&apos;t process your payment at this time.</p>
-                </div>
-                {transaction?.userCredentials?.providerDetails && (
-                  <div className="bg-rose-50 border border-rose-100 rounded-xl px-4 py-3 text-left">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-rose-400 mb-1">Reason</p>
-                    <p className="text-sm text-rose-700 font-medium">{transaction.userCredentials.providerDetails}</p>
+                    <ul className="max-h-[max(220px,calc(100dvh-430px))] overflow-y-auto overscroll-contain divide-y divide-slate-100">
+                      {filteredCatalogItems.length === 0 ? (
+                        <li className="px-4 py-6 text-center text-sm text-slate-400">No matching items</li>
+                      ) : (
+                        filteredCatalogItems.map((item) => {
+                          const qty = cart.find((c) => c.itemId === item.id)?.qty ?? 0
+                          const checked = qty > 0
+                          return (
+                            <li
+                              key={item.id}
+                              className={`flex items-center gap-3 px-4 py-3 transition-colors ${checked ? "bg-amber-50/60" : ""}`}
+                            >
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={checked}
+                                onClick={() => setQty(item, checked ? 0 : 1)}
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                              >
+                                <span
+                                  className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] border-2 transition-colors ${
+                                    checked ? "border-[#754319] bg-[#754319] text-white" : "border-slate-300 bg-white"
+                                  }`}
+                                >
+                                  {checked && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                                </span>
+                                <span className="min-w-0">
+                                  <span className={`block truncate text-sm ${checked ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
+                                    {item.name}
+                                  </span>
+                                  <span className="block text-xs font-semibold text-[#b4760f]">ETB {formatEtb(item.price)}</span>
+                                </span>
+                              </button>
+                              {checked && (
+                                <div className="flex items-center gap-1 rounded-full border border-slate-200 bg-white p-0.5 animate-in fade-in zoom-in-95 duration-150">
+                                  <button
+                                    type="button"
+                                    onClick={() => setQty(item, qty - 1)}
+                                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#754319] hover:bg-amber-50 active:scale-90 transition"
+                                    aria-label={`Remove one ${item.name}`}
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <span className="min-w-5 text-center text-sm font-bold text-slate-900">{qty}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setQty(item, qty + 1)}
+                                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#754319] hover:bg-amber-50 active:scale-90 transition"
+                                    aria-label={`Add one more ${item.name}`}
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </li>
+                          )
+                        })
+                      )}
+                    </ul>
                   </div>
                 )}
-                <button
-                  className="w-full h-14 rounded-2xl bg-[linear-gradient(135deg,#f4db9f_0%,#f8b513_55%,#754319_140%)] text-white font-bold text-base shadow-lg shadow-amber-950/20 hover:opacity-95 transition-opacity flex items-center justify-center gap-2"
-                  onClick={() => setView("input")}
-                >
-                  <ArrowRight className="w-4 h-4" />
-                  Try Again
-                </button>
+
+                {/* Amount-only merchants still need to know what the payment is for. */}
+                {!hasCatalog && (
+                  <div className="flex items-center gap-2.5 bg-white rounded-2xl shadow-xs border border-slate-100 px-4 h-14">
+                    <FileText className="w-4 h-4 text-[#b4760f] shrink-0" />
+                    <input
+                      type="text"
+                      enterKeyHint="next"
+                      placeholder="Description"
+                      aria-label="Description"
+                      maxLength={NOTE_MAX_LENGTH}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      className="flex-1 min-w-0 bg-transparent text-sm font-medium text-slate-800 outline-hidden placeholder:text-slate-400"
+                    />
+                  </div>
+                )}
               </div>
+            )}
 
-              <p className="text-center text-xs text-slate-400 flex items-center justify-center gap-1.5 pb-2">
-                <Lock className="w-3 h-3" />
-                Secured by Nib Bank
-              </p>
-            </div>
-          )}
+            {step === "review" && (
+              <div className="stack-y-3">
+                {askTable && (
+                  <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 py-6 text-center">
+                    <div className="mx-auto w-12 h-12 rounded-2xl bg-[#fbf6ec] flex items-center justify-center">
+                      <UtensilsCrossed className="w-5 h-5 text-[#b4760f]" />
+                    </div>
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      enterKeyHint="done"
+                      placeholder="Table no."
+                      aria-label="Table number"
+                      maxLength={TABLE_NO_MAX_LENGTH}
+                      value={tableNo}
+                      onChange={(e) => {
+                        setStepError(null)
+                        setTableNo(e.target.value)
+                      }}
+                      className="mt-3 w-full bg-transparent text-center text-4xl font-black tracking-tight text-slate-900 outline-hidden placeholder:text-slate-200"
+                    />
+                    <div className="mx-auto mt-2 h-px w-32 bg-linear-to-r from-transparent via-amber-300 to-transparent" />
+                  </div>
+                )}
 
-          {/* ── PENDING VIEW — shown when polling times out without a confirmed result ── */}
-          {view === "pending" && merchant && (
-            <div className="animate-in zoom-in-95 duration-500 stack-y-4">
-              {/* Branding header */}
-              <div className="bg-white rounded-2xl px-4 py-3.5 flex items-center gap-3 shadow-xs border border-slate-100">
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="w-9 h-9 rounded-full overflow-hidden bg-amber-900 border border-amber-800 flex items-center justify-center shadow-xs">
-                    <img src="/niblogo.png" alt="NIB" className="w-6 h-6 object-contain" />
-                  </div>
-                  <div>
-                    <p className="text-[8px] font-bold uppercase tracking-widest text-amber-800/50 leading-none">Powered by</p>
-                    <p className="text-xs font-bold text-amber-900 leading-tight mt-0.5">Nib Bank</p>
-                  </div>
-                </div>
-                <div className="h-9 w-px bg-slate-100 mx-1 shrink-0" />
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center overflow-hidden border border-amber-100 shadow-xs shrink-0">
-                    {merchant.logoUrl ? (
-                      <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
-                    ) : (
-                      <span className="text-amber-700 font-black text-base uppercase">{merchant.name?.charAt(0)}</span>
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-bold text-slate-900 text-sm truncate">{merchant.name}</p>
-                    <div className="flex items-center gap-1 mt-0.5">
-                      <CheckCircle2 className="w-3 h-3 text-amber-500 shrink-0" />
-                      <span className="text-xs text-amber-600 font-semibold">Verified Merchant</span>
+                {/* Summary */}
+                <div className="bg-white rounded-[24px] shadow-xs border border-slate-100 overflow-hidden">
+                  <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-100">
+                    <div className="w-10 h-10 rounded-full p-[2px] bg-linear-to-br from-[#f4db9f] to-[#754319] shrink-0">
+                      <div className="w-full h-full rounded-full bg-white flex items-center justify-center overflow-hidden">
+                        {merchant?.logoUrl ? (
+                          <img src={merchant.logoUrl} alt="" className="w-full h-full object-contain" />
+                        ) : (
+                          <span className="text-[#754319] font-black text-sm uppercase">{merchant?.name?.charAt(0)}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900">{merchant?.name}</p>
+                      <p className="font-mono text-xs text-slate-400">{merchant?.accountNumber}</p>
                     </div>
                   </div>
+
+                  <div className="px-4 py-3 stack-y-2 text-sm">
+                    {tableEnabled && <SummaryRow label="Table" value={normalizeTableNo(tableNo)} />}
+                    <SummaryRow label="Phone" value={phone} />
+                    {!hasCatalog && note.trim() && <SummaryRow label="Description" value={note.trim()} />}
+                  </div>
+
+                  {hasCatalog && cart.length > 0 && (
+                    <ul className="mx-4 border-t border-dashed border-slate-200 py-3 stack-y-1.5 text-sm">
+                      {cart.map((line) => (
+                        <li key={line.itemId} className="flex items-center justify-between gap-3">
+                          <span className="min-w-0 truncate text-slate-700">
+                            {line.name} <span className="text-slate-400">× {line.qty}</span>
+                          </span>
+                          <span className="shrink-0 font-medium text-slate-800">{formatEtb(line.price * line.qty)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="flex items-center justify-between bg-[#fbf6ec] px-4 py-4">
+                    <span className="text-sm font-bold text-slate-700">Total</span>
+                    <span className="text-xl font-black text-slate-900">ETB {formatEtb(payAmount)}</span>
+                  </div>
                 </div>
               </div>
+            )}
 
-              {/* Pending card */}
-              <div className="bg-white rounded-3xl border border-slate-100 shadow-xs px-6 py-8 text-center stack-y-5">
-                <div className="w-20 h-20 rounded-full bg-amber-50 flex items-center justify-center mx-auto border border-amber-100">
-                  <Clock className="w-10 h-10 text-amber-500" />
-                </div>
-                <div className="stack-y-1.5">
-                  <h2 className="text-2xl font-black text-slate-800">Payment Pending</h2>
-                  <p className="text-sm text-slate-500">
-                    We haven&apos;t received a confirmation yet. If your PIN was accepted, the payment will be reflected shortly.
-                  </p>
-                </div>
-                <div className="bg-amber-50 border border-amber-100 rounded-xl px-4 py-3 text-left">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-1">What to do</p>
-                  <p className="text-sm text-slate-600">Check your bank statement or contact Nib Bank if the amount was debited but not confirmed here.</p>
-                </div>
-                <button
-                  className="w-full h-14 rounded-2xl bg-[linear-gradient(135deg,#f4db9f_0%,#f8b513_55%,#754319_140%)] text-white font-bold text-base shadow-lg shadow-amber-950/20 hover:opacity-95 transition-opacity"
-                  onClick={() => {
-                    setView("input")
-                    setAmount("")
-                    setPhone("")
-                    setDescription("")
-                    setCart([])
-                    setItemQuery("")
-                  }}
-                >
-                  Back to Payment
-                </button>
-              </div>
-
-              <p className="text-center text-xs text-slate-400 flex items-center justify-center gap-1.5 pb-2">
-                <Lock className="w-3 h-3" />
-                Secured by Nib Bank
+            {stepError && (
+              <p role="alert" className="mt-3 flex items-center justify-center gap-1.5 text-sm font-medium text-rose-600 animate-in fade-in">
+                <XCircle className="w-4 h-4" /> {stepError}
               </p>
-            </div>
-          )}
+            )}
+          </div>
 
-        </div>
+          {/* ── Action bar ── */}
+          <div className="fixed inset-x-0 bottom-0 z-20 bg-linear-to-t from-[#F7F3EC] via-[#F7F3EC]/95 to-transparent pt-6">
+            <div className="max-w-md mx-auto px-4 pb-[max(env(safe-area-inset-bottom),16px)]">
+              <button
+                type="submit"
+                disabled={isProcessing}
+                className={`w-full h-14 rounded-2xl font-bold text-base flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 ${GOLD_BUTTON}`}
+              >
+                {isProcessing ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : isLastStep ? (
+                  "Pay"
+                ) : (
+                  <>
+                    Continue <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </form>
       </main>
+    </div>
+  )
+}
+
+function SummaryRow({ label, value }: { label: string; value?: string | null }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-slate-400">{label}</span>
+      <span className="font-semibold text-slate-800 truncate">{value || "—"}</span>
+    </div>
+  )
+}
+
+function MerchantStrip({ merchant, tableNo }: { merchant: any; tableNo: string | null }) {
+  return (
+    <div className="bg-white rounded-2xl px-4 py-3.5 flex items-center gap-3 shadow-xs border border-slate-100">
+      <div className="w-11 h-11 rounded-full p-[2px] bg-linear-to-br from-[#f4db9f] to-[#754319] shrink-0">
+        <div className="w-full h-full rounded-full bg-white flex items-center justify-center overflow-hidden">
+          {merchant.logoUrl ? (
+            <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
+          ) : (
+            <span className="text-[#754319] font-black text-base uppercase">{merchant.name?.charAt(0)}</span>
+          )}
+        </div>
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="font-bold text-slate-900 text-sm truncate">{merchant.name}</p>
+        <div className="flex items-center gap-1 mt-0.5">
+          <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span className="text-xs text-emerald-700 font-semibold">Verified merchant</span>
+        </div>
+      </div>
+      {tableNo && (
+        <div className="shrink-0 rounded-xl bg-[#2b1709] px-3 py-1.5 text-center text-white">
+          <p className="text-[8px] font-bold uppercase tracking-widest text-amber-200/70">Table</p>
+          <p className="text-sm font-black leading-tight">{tableNo}</p>
+        </div>
+      )}
     </div>
   )
 }

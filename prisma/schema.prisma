@@ -226,6 +226,17 @@ model Merchant {
   nonces                    RequestNonce[]
   qrEnabled                 Boolean                    @default(false)
   qrLogoUrl                 String?
+  /// Order settings (merchant portal → Configuration → Orders). Off by default:
+  /// only merchants who take table orders (restaurants, cafés) need them.
+  /// Ask QR customers for their table number; it is stored on the order's
+  /// OrderPrintInfo so it lands on the printed ticket.
+  orderQrTableEnabled       Boolean                    @default(false)
+  /// Show the Print Order button on the dashboard.
+  orderPrintEnabled         Boolean                    @default(true)
+  /// Show paid QR payments in a "New orders" panel, flagged as new for
+  /// orderNewBadgeMinutes after payment.
+  orderNewBadgeEnabled      Boolean                    @default(false)
+  orderNewBadgeMinutes      Int                        @default(30)
   qrCodes                   MerchantQrCode[]
   cashbackConfig            MerchantCashbackConfig?
   cashbackTransactions      CashbackTransaction[]

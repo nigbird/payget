@@ -4,11 +4,12 @@ import { use, useCallback, useEffect, useMemo, useState, type ComponentType } fr
 import Link from "next/link"
 import Image from "next/image"
 import { z } from "zod"
-import { Building2, CheckCircle2, ChevronLeft, Loader2, Save, User, Lock, Shield, Edit3, CheckCircle, AlertCircle, Eye, EyeOff, Gift, QrCode, RefreshCw, Download, RotateCw, ListChecks, Package, Speaker } from "lucide-react"
+import { Building2, CheckCircle2, ChevronLeft, Loader2, Save, User, Lock, Shield, Edit3, CheckCircle, AlertCircle, Eye, EyeOff, Gift, QrCode, RefreshCw, Download, RotateCw, ListChecks, Package, Speaker, ClipboardList } from "lucide-react"
 import { CashbackTab } from "@/components/merchant/cashback-tab"
 import { EligibleCustomersTab } from "@/components/merchant/eligible-customers-tab"
 import { ItemsTab } from "@/components/merchant/items-tab"
 import { SoundDevicesTab } from "@/components/merchant/sound-devices-tab"
+import { OrdersTab } from "@/components/merchant/orders-tab"
 import { useAuth } from "@/lib/auth-context"
 import { QRCodeCanvas } from "qrcode.react"
 import { Switch } from "@/components/ui/switch"
@@ -59,7 +60,7 @@ type ProfileData = {
   confirmPassword: string
 }
 
-type TabValue = "system" | "profile" | "cashback" | "eligibility" | "items" | "sound"
+type TabValue = "system" | "profile" | "cashback" | "eligibility" | "items" | "orders" | "sound"
 
 const TABS: { value: TabValue; label: string; icon: ComponentType<{ className?: string }> }[] = [
   { value: "system", label: "System Configuration", icon: Building2 },
@@ -67,6 +68,7 @@ const TABS: { value: TabValue; label: string; icon: ComponentType<{ className?: 
   { value: "cashback", label: "Cashback", icon: Gift },
   { value: "eligibility", label: "Eligible Customers", icon: ListChecks },
   { value: "items", label: "Items", icon: Package },
+  { value: "orders", label: "Orders", icon: ClipboardList },
   { value: "sound", label: "Sound Devices", icon: Speaker },
 ]
 
@@ -941,12 +943,16 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
               <ItemsTab merchantId={id} />
             )}
 
+            {activeTab === "orders" && (
+              <OrdersTab merchantId={id} merchantName={merchant?.name ?? formData.companyName} canManage={canEdit} />
+            )}
+
             {activeTab === "sound" && (
               <SoundDevicesTab merchantId={id} canManage={canEdit} />
             )}
 
             {/* Action Buttons */}
-            {activeTab !== "cashback" && activeTab !== "eligibility" && activeTab !== "items" && activeTab !== "sound" && (
+            {activeTab !== "cashback" && activeTab !== "eligibility" && activeTab !== "items" && activeTab !== "orders" && activeTab !== "sound" && (
             <div className="mt-6 flex flex-col gap-3 border-t border-white/60 pt-6 sm:flex-row sm:items-center sm:justify-between">
               <Button
                 type="button"

@@ -15,6 +15,7 @@ import { itemCurrencyForMethod } from "@/lib/transaction-currency"
 import { issuePayerToken } from "@/lib/payer-token"
 import { getClientIp } from "@/lib/client-ip"
 import { hitRateLimits } from "@/lib/memory-rate-limit"
+import { normalizeTableNo } from "@/lib/order-settings"
 
 /** Mirrors the checkout page's check (includes +2517 / Safaricom numbers). */
 const QR_PHONE_PATTERN = /^(?:\+251|251|09)\d{7,10}$/
@@ -43,7 +44,8 @@ export async function GET(
             logoUrl: true,
             qrEnabled: true,
             status: true,
-            accountNumber: true
+            accountNumber: true,
+            orderQrTableEnabled: true,
           }
         }
       }
@@ -64,7 +66,8 @@ export async function GET(
       select: { id: true, name: true, price: true, categoryId: true, isActive: true },
     })
 
-    return NextResponse.json({ ...qrCode.merchant, items })
+    const { orderQrTableEnabled, ...merchant } = qrCode.merchant
+    return NextResponse.json({ ...merchant, tableNumberEnabled: orderQrTableEnabled, items })
   } catch (error) {
     console.error("Failed to validate QR token:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
@@ -136,6 +139,16 @@ export async function POST(
       return NextResponse.json({ error: "Invalid QR code" }, { status: 404 })
     }
 
+    // Only asked for (and only kept) when the merchant takes table orders.
+    let tableNo: string | null = null
+    if (qrCode.merchant.orderQrTableEnabled) {
+      tableNo = normalizeTableNo(body.tableNo)
+      if (!tableNo) {
+        return NextResponse.json({ error: "Enter your table number" }, { status: 400 })
+      }
+    }
+    const baseDescription = description || `QR Payment to ${qrCode.merchant.name}`
+
     const transactionId = `qr_${crypto.randomUUID()}`
     const paymentInput = {
       merchantId: qrCode.merchantId,
@@ -145,7 +158,9 @@ export async function POST(
         authToken: "QR_PAYMENT_BYPASS"
       },
       amount,
-      serviceDescription: description || `QR Payment to ${qrCode.merchant.name}`,
+      // The table leads the description so it shows wherever the payment does:
+      // the portal, exports, the receipt and the customer's USSD prompt.
+      serviceDescription: tableNo ? `Table ${tableNo} · ${baseDescription}` : baseDescription,
       timestamp: new Date().toISOString(),
       method: "BANK" as const,
       payerPhone: phone,
@@ -188,6 +203,11 @@ export async function POST(
 
     await db.updateTransactionStatus(result.tx.id, "awaiting_pin")
 
+    // Pre-fills the table on the printed ticket and the dashboard's New orders panel.
+    if (tableNo) {
+      await db.upsertOrderPrintInfo(result.tx.id, { tableNo })
+    }
+
     await writeAuditLog({
       request,
       userId: null,
@@ -198,6 +218,7 @@ export async function POST(
         merchantId: qrCode.merchantId,
         amount: paymentInput.amount,
         phone,
+        tableNo,
         description: paymentInput.serviceDescription,
         itemsReceived: validatedItems ?? null,
         itemsPersisted: result.itemsPersisted,
