@@ -117,10 +117,14 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
   const [isSaving, setIsSaving] = useState(false)
   const [saveConfirmed, setSaveConfirmed] = useState(false)
   const [editingLimits, setEditingLimits] = useState(false)
-  const [transactionLimits, setTransactionLimits] = useState({
-    daily: 5000,
-    maxTransaction: 1000,
-  })
+  // Limits as the admin set them, plus today's successful payments counted against them.
+  const [limitsUsage, setLimitsUsage] = useState<{
+    dailyLimit: number
+    dailyCountLimit: number
+    transactionLimit: number
+    todayAmount: number
+    todayCount: number
+  } | null>(null)
   const [qrConfig, setQrConfig] = useState<{
     qrEnabled: boolean
     qrLogoUrl: string | null
@@ -185,10 +189,10 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
           }
           setFormData(next)
           setInitialFormData(next)
-          setTransactionLimits({
-            daily: m.dailyLimit || 5000,
-            maxTransaction: m.transactionLimit || 1000,
-          })
+          fetch(`/api/merchants/${id}/limits-usage`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((u) => u && setLimitsUsage(u))
+            .catch(() => {})
           setProfileData(prev => ({
             ...prev,
             username: m.contactUsername || "",
@@ -611,42 +615,37 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="stack-y-4">
-                    <div className="grid gap-4">
-                      <div className="stack-y-2">
-                        <div className="flex items-center justify-between">
-                          <Label className="text-sm font-medium text-[#5b371f]">Daily Limit</Label>
-                          <span className="text-sm font-bold text-[#5b371f]">
-                            ETB {transactionLimits.daily.toLocaleString()}
-                          </span>
-                        </div>
-                        <Progress
-                          value={(transactionLimits.daily / 10000) * 100}
-                          className="h-2 bg-white/60"
+                    {!limitsUsage ? (
+                      <div className="flex justify-center py-4">
+                        <Loader2 className="h-5 w-5 animate-spin text-[#754319]" />
+                      </div>
+                    ) : (
+                      <div className="grid gap-5">
+                        <LimitRow
+                          label="Daily amount limit"
+                          hint="Total value of payments you can receive per day."
+                          used={limitsUsage.todayAmount}
+                          limit={limitsUsage.dailyLimit}
+                          format={(n) => `ETB ${n.toLocaleString()}`}
                         />
-                      </div>
-
-                      <div className="stack-y-2">
-                        <div className="flex items-center justify-between">
-                          <Label className="text-sm font-medium text-[#5b371f]">Daily Max</Label>
-                          <span className="text-sm font-bold text-[#5b371f]">
-                            ETB {transactionLimits.daily.toLocaleString()}
-                          </span>
-                        </div>
-                        <Progress
-                          value={(transactionLimits.daily / 10000) * 100}
-                          className="h-2 bg-white/60"
+                        <LimitRow
+                          label="Daily payment count limit"
+                          hint="Number of payments you can receive per day."
+                          used={limitsUsage.todayCount}
+                          limit={limitsUsage.dailyCountLimit}
+                          format={(n) => n.toLocaleString()}
                         />
+                        <LimitRow
+                          label="Maximum per payment"
+                          hint="Largest single payment you can receive."
+                          limit={limitsUsage.transactionLimit}
+                          format={(n) => `ETB ${n.toLocaleString()}`}
+                        />
+                        <p className="text-xs text-[#754319]/70">
+                          Set by the bank. Usage counts today&apos;s successful payments and resets at midnight.
+                        </p>
                       </div>
-
-                      <div className="stack-y-2">
-                        <div className="flex items-center justify-between">
-                          <Label className="text-sm font-medium text-[#5b371f]">Max Transaction</Label>
-                          <span className="text-sm font-bold text-[#5b371f]">
-                            ETB {transactionLimits.maxTransaction.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                    )}
                   </CardContent>
                 </Card>
 
@@ -1011,3 +1010,42 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
   )
 }
 
+/** One limit on the Transaction Limits card, with today's usage when it applies. */
+function LimitRow({
+  label,
+  hint,
+  used,
+  limit,
+  format,
+}: {
+  label: string
+  hint: string
+  used?: number
+  limit: number
+  format: (n: number) => string
+}) {
+  // Limits are enforced as-is: 0 blocks every payment rather than meaning "unlimited".
+  const blocked = limit <= 0
+  const percent = used !== undefined && limit > 0 ? Math.min(100, (used / limit) * 100) : 0
+  return (
+    <div className="stack-y-2">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <Label className="text-sm font-medium text-[#5b371f]">{label}</Label>
+          <p className="text-xs text-[#754319]/70">{hint}</p>
+        </div>
+        <span className={`shrink-0 text-right text-sm font-bold ${blocked ? "text-rose-600" : "text-[#5b371f]"}`}>
+          {blocked ? "Not set — payments blocked" : used !== undefined ? `${format(used)} of ${format(limit)}` : format(limit)}
+        </span>
+      </div>
+      {used !== undefined && !blocked && (
+        <>
+          <Progress value={percent} className="h-2 bg-white/60" />
+          <p className="text-right text-[11px] text-[#754319]/70">
+            {used >= limit ? "Limit reached for today" : `${format(limit - used)} left today`}
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
