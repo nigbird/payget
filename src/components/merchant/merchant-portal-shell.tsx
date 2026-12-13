@@ -34,6 +34,7 @@ export default function MerchantPortalShell({
   const { user: sessionUser, status, logout } = useAuth()
 
   const [merchant, setMerchant] = React.useState<Merchant | null>(null)
+  const [merchantLoaded, setMerchantLoaded] = React.useState(false)
   const [assignedMerchants, setAssignedMerchants] = React.useState<{ id: string; name: string }[]>([])
 
   const isSalesUser = sessionUser?.role === "SALES"
@@ -78,6 +79,8 @@ export default function MerchantPortalShell({
         }
       } catch (error) {
         console.error('Failed to fetch merchant:', error)
+      } finally {
+        setMerchantLoaded(true)
       }
     }
     fetchMerchant()
@@ -151,15 +154,19 @@ export default function MerchantPortalShell({
                     height={40}
                     className="w-full h-full object-cover"
                   />
-                ) : (
+                ) : merchantLoaded ? (
                   <span className="text-[10px] md:text-xs font-black text-[#754319]">
-                    {merchant?.name?.substring(0, 2).toUpperCase() || "FF"}
+                    {merchant?.name?.substring(0, 2).toUpperCase() || "M"}
                   </span>
-                )}
+                ) : null}
               </div>
               <div className="leading-tight">
                 <p className="text-[10px] uppercase tracking-[0.2em] text-[#754319]/70 hidden md:block">{isAccountAdmin ? "Merchant Portal" : "Sales Portal"}</p>
-                <p className="text-sm font-bold text-[#5b371f] md:text-base">{merchant?.name || "Merchant"}</p>
+                {merchantLoaded ? (
+                  <p className="text-sm font-bold text-[#5b371f] md:text-base">{merchant?.name || "Merchant"}</p>
+                ) : (
+                  <div className="my-1 h-4 w-28 animate-pulse rounded-full bg-amber-100/80" aria-hidden />
+                )}
               </div>
             </div>
 

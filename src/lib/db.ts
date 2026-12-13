@@ -111,6 +111,9 @@ export interface TransactionItemInput {
 export interface OrderPrintInfo {
   tableNo: string | null;
   shift: string | null;
+  /** ISO time staff marked the order served in the New orders panel. */
+  servedAt?: string | null;
+  servedByName?: string | null;
 }
 
 export interface Transaction {
@@ -247,6 +250,15 @@ function mapMerchant(
   } as any;
 }
 
+function mapOrderPrintInfo(p: PrismaOrderPrintInfo): OrderPrintInfo {
+  return {
+    tableNo: p.tableNo,
+    shift: p.shift,
+    servedAt: p.servedAt ? p.servedAt.toISOString() : null,
+    servedByName: p.servedByName,
+  };
+}
+
 function mapTransaction(
   tx: PrismaTransaction & { items?: PrismaTransactionItem[]; printInfo?: PrismaOrderPrintInfo | null }
 ): Transaction {
@@ -309,7 +321,7 @@ function mapTransaction(
     printInfo: tx.printInfo === undefined
       ? undefined
       : tx.printInfo
-        ? { tableNo: tx.printInfo.tableNo, shift: tx.printInfo.shift }
+        ? mapOrderPrintInfo(tx.printInfo)
         : null,
   };
 }
@@ -889,6 +901,19 @@ export const db = {
   },
 
   /** Creates or updates the table/shift shown on an order's printed kitchen/bar tickets. */
+  /** Marks an order served (idempotent: keeps the first time and name). */
+  markOrderServed: async (transactionId: string, servedByName: string | null) => {
+    const existing = await prisma.orderPrintInfo.findUnique({ where: { transactionId } });
+    if (existing?.servedAt) return mapOrderPrintInfo(existing);
+    const now = new Date();
+    const printInfo = await prisma.orderPrintInfo.upsert({
+      where: { transactionId },
+      create: { transactionId, servedAt: now, servedByName },
+      update: { servedAt: now, servedByName },
+    });
+    return mapOrderPrintInfo(printInfo);
+  },
+
   upsertOrderPrintInfo: async (transactionId: string, data: { tableNo?: string | null; shift?: string | null }) => {
     const printInfo = await prisma.orderPrintInfo.upsert({
       where: { transactionId },
@@ -898,7 +923,7 @@ export const db = {
         ...(data.shift !== undefined ? { shift: data.shift } : {}),
       },
     });
-    return { tableNo: printInfo.tableNo, shift: printInfo.shift };
+    return mapOrderPrintInfo(printInfo);
   },
 
   // Merchant Update Token Methods

@@ -694,16 +694,20 @@ model Transaction {
   @@index([merchantId, status, timestamp])
 }
 
-/// Print-specific metadata for an order's kitchen/bar tickets. Deliberately
-/// separate from Transaction — these describe how the order is printed, not
-/// the payment. Only created once a merchant edits table/shift from the
-/// default (Shift 1 / table 0) in the print view.
+/// How an order is handled at the venue: the table/shift on its kitchen/bar
+/// tickets and whether staff have served it. Deliberately separate from
+/// Transaction — none of this is about the payment. Created when a merchant
+/// edits table/shift, a QR customer gives a table, or staff mark it served.
 model OrderPrintInfo {
   id            String      @id @default(cuid())
   transactionId String      @unique
   transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
   tableNo       String?
   shift         String?
+  /// Set when staff tap Served in the dashboard's New orders panel; hides the
+  /// order there on every device.
+  servedAt      DateTime?
+  servedByName  String?
   updatedAt     DateTime    @updatedAt
 }
 

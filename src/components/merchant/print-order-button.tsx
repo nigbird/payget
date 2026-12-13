@@ -9,13 +9,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { useToast } from "@/hooks/use-toast"
 import { printOrder } from "@/lib/print-order"
-import type { Transaction } from "@/lib/db"
+import type { OrderPrintInfo, Transaction } from "@/lib/db"
 
 type Props = {
   transaction: Transaction
   merchantName: string
   /** Called after table/shift are saved so the caller can refresh its transaction list. */
-  onSaved?: (printInfo: { tableNo: string | null; shift: string | null }) => void
+  onSaved?: (printInfo: OrderPrintInfo) => void
 }
 
 export function PrintOrderButton({ transaction, merchantName, onSaved }: Props) {

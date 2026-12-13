@@ -142,9 +142,13 @@ export async function POST(
     // Only asked for (and only kept) when the merchant takes table orders.
     let tableNo: string | null = null
     if (qrCode.merchant.orderQrTableEnabled) {
-      tableNo = normalizeTableNo(body.tableNo)
-      if (!tableNo) {
-        return NextResponse.json({ error: "Enter your table number" }, { status: 400 })
+      // Optional: the customer may skip it. Reject only a value we can't use.
+      const raw = typeof body.tableNo === "string" ? body.tableNo.trim() : body.tableNo
+      if (raw !== undefined && raw !== null && raw !== "") {
+        tableNo = normalizeTableNo(raw)
+        if (!tableNo) {
+          return NextResponse.json({ error: "Enter a valid table number" }, { status: 400 })
+        }
       }
     }
     const baseDescription = description || `QR Payment to ${qrCode.merchant.name}`

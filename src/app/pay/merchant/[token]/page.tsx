@@ -8,7 +8,7 @@ import {
   Phone,
   Clock,
   ArrowRight,
-  ArrowLeft,
+  ChevronLeft,
   Wallet,
   Copy,
   Check,
@@ -18,7 +18,6 @@ import {
   Minus,
   Search,
   UtensilsCrossed,
-  BadgeCheck,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -29,7 +28,7 @@ import { normalizeTableNo, TABLE_NO_MAX_LENGTH } from "@/lib/order-settings"
 
 type CatalogItem = { id: string; name: string; price: number; categoryId: string | null }
 type CartLine = { itemId: string; name: string; price: number; qty: number }
-type Step = "merchant" | "phone" | "order" | "review"
+type Step = "form" | "order" | "review"
 type View = "input" | "processing" | "success" | "failed" | "pending"
 
 const PHONE_PATTERN = /^(?:\+251|251|09)\d{7,10}$/
@@ -38,14 +37,8 @@ const AMOUNT_PATTERN = /^([1-9]\d{0,5})(\.\d{0,2})?$/
 const DESCRIPTION_MAX_LENGTH = 255
 const NOTE_MAX_LENGTH = 120
 
-const STEP_TITLES: Record<Exclude<Step, "review">, string> = {
-  merchant: "Merchant",
-  phone: "Enter your phone number",
-  order: "Your order",
-}
-
 const GOLD_BUTTON =
-  "bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-lg shadow-amber-900/25"
+  "bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-md shadow-amber-900/15"
 
 function formatEtb(value: number) {
   return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -59,7 +52,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   const [isLoading, setIsLoading] = useState(true)
   const [isProcessing, setIsProcessing] = useState(false)
   const [view, setView] = useState<View>("input")
-  const [step, setStep] = useState<Step>("merchant")
+  const [step, setStep] = useState<Step>("form")
   const [direction, setDirection] = useState<"forward" | "back">("forward")
 
   const [tableNo, setTableNo] = useState("")
@@ -68,7 +61,8 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   const [phone, setPhone] = useState("")
   const [amount, setAmount] = useState("")
   const [note, setNote] = useState("")
-  const [stepError, setStepError] = useState<string | null>(null)
+  /** The first problem on the form, shown under its field. */
+  const [stepError, setStepError] = useState<{ message: string; field: string } | null>(null)
   const [copied, setCopied] = useState(false)
   const [transaction, setTransaction] = useState<any>(null)
   // Issued by the checkout POST; required to read this payment's status/receipt.
@@ -79,13 +73,12 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([])
   const [cart, setCart] = useState<CartLine[]>([])
   const [itemQuery, setItemQuery] = useState("")
-  const inputRef = useRef<HTMLInputElement>(null)
 
   const hasCatalog = catalogItems.length > 0
   const tableEnabled = !!merchant?.tableNumberEnabled
 
-  /** The last step always reviews the payment; it also asks for the table when needed. */
-  const steps: Step[] = ["merchant", "phone", "order", "review"]
+  /** Who's paying (merchant, method, phone), then the order and table, then a review before paying. */
+  const steps: Step[] = ["form", "order", "review"]
   const askTable = tableEnabled && !tableFromLink
   const stepIndex = steps.indexOf(step)
 
@@ -156,15 +149,6 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
     }
   }, [])
 
-  // Put the cursor in the step's main field so the keyboard is ready.
-  useEffect(() => {
-    if (view !== "input" || step === "merchant") return
-    if (step === "order" && hasCatalog) return
-    if (step === "review" && !askTable) return
-    const t = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 250)
-    return () => clearTimeout(t)
-  }, [step, view, hasCatalog, askTable])
-
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text)
     setCopied(true)
@@ -173,17 +157,58 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   }
 
   const validateStep = useCallback(
-    (s: Step): string | null => {
-      if (s === "review" && tableEnabled && !normalizeTableNo(tableNo)) return "Enter your table number"
-      if (s === "phone" && !PHONE_PATTERN.test(phone.trim())) return "Enter a valid phone number, e.g. 0912345678"
-      if (s === "order") {
-        if (hasCatalog && cart.length === 0) return "Add at least one item"
-        if (!(payAmount >= 1)) return "Enter an amount of at least 1 ETB"
+    (s: Step): { message: string; field: string } | null => {
+      if (s === "form") {
+        if (!PHONE_PATTERN.test(phone.trim())) return { message: "Enter a valid phone number, e.g. 0912345678", field: "qr-phone" }
+        return null
       }
+      if (s !== "order") return null
+      // Optional, but if they type one it must be a usable table name.
+      if (askTable && tableNo.trim() && !normalizeTableNo(tableNo)) return { message: "Enter a valid table number", field: "qr-table" }
+      if (hasCatalog && cart.length === 0) return { message: "Add at least one item", field: "qr-order" }
+      if (!(payAmount >= 1)) return { message: "Enter an amount of at least 1 ETB", field: "qr-amount" }
       return null
     },
-    [tableEnabled, tableNo, phone, hasCatalog, cart.length, payAmount]
+    [askTable, tableNo, phone, hasCatalog, cart.length, payAmount]
   )
+
+  /** Show the problem under its field and bring that field into view. */
+  const showError = (err: { message: string; field: string }) => {
+    setStepError(err)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(err.field)
+      el?.scrollIntoView({ behavior: "smooth", block: "center" })
+      if (el instanceof HTMLInputElement) el.focus({ preventScroll: true })
+    })
+  }
+
+  // Each step gets a browser history entry, so the phone's back gesture goes to the
+  // previous step instead of leaving the checkout. qrDepth counts our own entries.
+  const historyDepthRef = useRef(0)
+  const stepRef = useRef(step)
+  const viewRef = useRef(view)
+  stepRef.current = step
+  viewRef.current = view
+
+  useEffect(() => {
+    // A reload starts again at the first step, whatever entry the browser restored.
+    window.history.replaceState({ ...window.history.state, qrStep: "form", qrDepth: 0 }, "")
+    const onPop = (e: PopStateEvent) => {
+      historyDepthRef.current = typeof e.state?.qrDepth === "number" ? e.state.qrDepth : 0
+      if (viewRef.current !== "input") return
+      const target: Step = steps.includes(e.state?.qrStep) ? e.state.qrStep : "form"
+      if (steps.indexOf(target) < steps.indexOf(stepRef.current)) goTo(target, "back")
+    }
+    window.addEventListener("popstate", onPop)
+    return () => window.removeEventListener("popstate", onPop)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  /** Drop our history entries after the customer is sent back by the app itself. */
+  const unwindHistory = (entries: number) => {
+    const n = Math.min(entries, historyDepthRef.current)
+    if (n > 0) window.history.go(-n)
+  }
 
   const goTo = (next: Step, dir: "forward" | "back") => {
     setDirection(dir)
@@ -194,16 +219,18 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
 
   const goNext = () => {
     const err = validateStep(step)
-    if (err) {
-      setStepError(err)
-      return
-    }
+    if (err) return showError(err)
     const next = steps[stepIndex + 1]
-    if (next) goTo(next, "forward")
-    else void handlePayment()
+    if (next) {
+      goTo(next, "forward")
+      historyDepthRef.current += 1
+      window.history.pushState({ qrStep: next, qrDepth: historyDepthRef.current }, "")
+    } else void handlePayment()
   }
 
   const goBack = () => {
+    // Go through history when we can, so the browser's stack stays in step.
+    if (historyDepthRef.current > 0) return window.history.back()
     const prev = steps[stepIndex - 1]
     if (prev) goTo(prev, "back")
   }
@@ -217,7 +244,8 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
     setItemQuery("")
     setTransaction(null)
     // Same table, same customer in most cases — keep it.
-    goTo("merchant", "back")
+    goTo("form", "back")
+    unwindHistory(historyDepthRef.current)
   }
 
   const handlePayment = async () => {
@@ -226,7 +254,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
       const err = validateStep(s)
       if (err) {
         goTo(s, "back")
-        setStepError(err)
+        showError(err)
         return
       }
     }
@@ -242,7 +270,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
           phone: trimmedPhone,
           amount: payAmount,
           description,
-          tableNo: tableEnabled ? normalizeTableNo(tableNo) : undefined,
+          tableNo: tableEnabled ? normalizeTableNo(tableNo) ?? undefined : undefined,
           items:
             cart.length > 0
               ? cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty }))
@@ -389,7 +417,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               {[
                 { label: "From", value: phone },
                 { label: "To", value: merchant?.name || "N/A" },
-                ...(tableEnabled && tableNo ? [{ label: "Table", value: tableNo }] : []),
+                ...(tableEnabled && normalizeTableNo(tableNo) ? [{ label: "Table", value: normalizeTableNo(tableNo)! }] : []),
                 { label: "Account", value: merchant?.accountNumber || "N/A" },
                 { label: "Date", value: transactionDate },
                 { label: "Reference", value: transaction?.transactionReference || "N/A" },
@@ -425,7 +453,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
 
             <div className="px-5 pb-6">
               <Button
-                className={`w-full h-13 rounded-2xl font-bold ${GOLD_BUTTON} hover:opacity-95`}
+                className={`w-full h-12 rounded-xl font-semibold text-[15px] ${GOLD_BUTTON} hover:opacity-95`}
                 onClick={handleDownloadReceipt}
                 disabled={downloadingReceipt}
               >
@@ -441,7 +469,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
           <div className="px-4 mt-4">
             <Button
               variant="outline"
-              className="w-full h-14 rounded-2xl border border-amber-200 text-[#754319] font-bold text-base bg-white hover:bg-amber-50"
+              className="w-full h-12 rounded-xl border border-amber-200 text-[#754319] font-semibold text-[15px] bg-white hover:bg-amber-50"
               onClick={resetForNewPayment}
             >
               Done
@@ -457,60 +485,55 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   if (view !== "input") {
     return (
       <div className="min-h-dvh bg-[#F7F3EC] flex flex-col">
-        <div className="max-w-md w-full mx-auto p-4 pt-6 stack-y-4 flex-1">
-          {merchant && <MerchantStrip merchant={merchant} tableNo={tableEnabled ? tableNo : null} />}
+        <div className="max-w-md w-full mx-auto flex flex-1 flex-col p-4 pt-6">
+          {merchant && <MerchantStrip merchant={merchant} tableNo={tableEnabled ? normalizeTableNo(tableNo) : null} />}
 
           {view === "processing" && (
-            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 p-8 text-center stack-y-6 animate-in fade-in zoom-in-95 duration-500">
-              <div className="relative mx-auto w-24 h-24">
-                <div className="absolute inset-0 rounded-full bg-amber-200/60 animate-ping" style={{ animationDuration: "1.6s" }} />
-                <div className="absolute inset-2 rounded-full bg-amber-100/80 animate-ping" style={{ animationDuration: "1.6s", animationDelay: "0.3s" }} />
-                <div className="relative w-full h-full rounded-full bg-[#2b1709] flex items-center justify-center shadow-lg">
-                  <Phone className="w-9 h-9 text-amber-300" />
+            <div className="flex flex-1 flex-col items-center justify-center px-4 pb-16 text-center animate-in fade-in duration-500">
+              <div className="relative h-16 w-16">
+                <span className="absolute inset-0 rounded-full bg-[#f8b513]/30 animate-ping" style={{ animationDuration: "1.8s" }} />
+                <div className="relative flex h-full w-full items-center justify-center rounded-full bg-linear-to-br from-[#f8b513] to-[#754319] shadow-md shadow-amber-900/15">
+                  <Phone className="h-6 w-6 text-white" />
                 </div>
               </div>
 
-              <div className="stack-y-2">
-                <h2 className="text-xl font-black text-slate-800">Check your phone</h2>
-                <p className="text-sm text-slate-500 leading-relaxed max-w-[270px] mx-auto">
-                  We sent a prompt to <span className="font-bold text-slate-700">{phone}</span>. Enter your PIN to approve
-                  the payment.
-                </p>
-              </div>
+              <h2 className="mt-7 text-xl font-bold text-[#2e1c0e]">Check your phone</h2>
+              <p className="mt-1.5 text-sm text-[#7d6855]">
+                Enter your PIN on <span className="font-semibold text-[#3b2410]">{phone}</span>
+              </p>
 
-              <div className="bg-[#fbf6ec] rounded-2xl px-4 py-3.5 border border-amber-100 flex items-center justify-between gap-3">
-                <span className="min-w-0 text-left text-sm text-slate-600 wrap-break-word">Paying {merchant?.name}</span>
-                <span className="font-black text-slate-800 text-sm shrink-0">ETB {formatEtb(payAmount)}</span>
-              </div>
+              <p className="mt-7 text-3xl font-black tracking-tight text-[#2e1c0e] tabular-nums">
+                <span className="mr-1.5 align-middle text-sm font-bold text-[#754319]/50">ETB</span>
+                {formatEtb(payAmount)}
+              </p>
 
-              <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#b4760f] bg-amber-50 border border-amber-100 px-5 py-2.5 rounded-full w-fit mx-auto">
-                <Clock className="w-3.5 h-3.5" />
+              <p className="mt-7 flex items-center gap-2 text-xs font-semibold text-[#b4760f]">
+                <Clock className="h-3.5 w-3.5" />
                 Waiting for your PIN…
-              </div>
+              </p>
             </div>
           )}
 
           {view === "failed" && merchant && (
-            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 px-6 py-8 text-center stack-y-5 animate-in zoom-in-95 duration-500">
-              <div className="w-20 h-20 rounded-full bg-rose-50 flex items-center justify-center mx-auto border border-rose-100">
-                <XCircle className="w-10 h-10 text-rose-500" />
+            <div className="flex flex-1 flex-col items-center justify-center px-2 pb-10 text-center animate-in fade-in duration-500">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full border border-rose-100 bg-rose-50">
+                <XCircle className="h-7 w-7 text-rose-500" />
               </div>
-              <div className="stack-y-1.5">
-                <h2 className="text-2xl font-black text-slate-800">Payment failed</h2>
-                <p className="text-sm text-slate-500">We couldn&apos;t process your payment this time.</p>
-              </div>
+              <h2 className="mt-6 text-xl font-bold text-[#2e1c0e]">Payment failed</h2>
+              <p className="mt-1.5 text-sm text-[#7d6855]">We couldn&apos;t process your payment this time.</p>
               {transaction?.userCredentials?.providerDetails && (
-                <div className="bg-rose-50 border border-rose-100 rounded-xl px-4 py-3 text-left">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-rose-400 mb-1">Reason</p>
-                  <p className="text-sm text-rose-700 font-medium">{transaction.userCredentials.providerDetails}</p>
+                <div className="mt-6 w-full rounded-2xl border border-rose-100 bg-white/70 px-4 py-3 text-left">
+                  <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-rose-400">Reason</p>
+                  <p className="text-sm font-medium text-rose-700">{transaction.userCredentials.providerDetails}</p>
                 </div>
               )}
               <button
-                className={`w-full h-14 rounded-2xl font-bold text-base flex items-center justify-center gap-2 ${GOLD_BUTTON}`}
+                className={`mt-8 w-full h-12 rounded-xl font-semibold text-[15px] flex items-center justify-center gap-2 ${GOLD_BUTTON}`}
                 onClick={() => {
                   // Keep everything they entered; they only need to approve again.
                   setView("input")
                   goTo("order", "back")
+                  unwindHistory(1)
                 }}
               >
                 Try again <ArrowRight className="w-4 h-4" />
@@ -519,23 +542,21 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
           )}
 
           {view === "pending" && merchant && (
-            <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/5 px-6 py-8 text-center stack-y-5 animate-in zoom-in-95 duration-500">
-              <div className="w-20 h-20 rounded-full bg-amber-50 flex items-center justify-center mx-auto border border-amber-100">
-                <Clock className="w-10 h-10 text-amber-500" />
+            <div className="flex flex-1 flex-col items-center justify-center px-2 pb-10 text-center animate-in fade-in duration-500">
+              <div className="flex h-16 w-16 items-center justify-center rounded-full border border-amber-100 bg-amber-50">
+                <Clock className="h-7 w-7 text-amber-500" />
               </div>
-              <div className="stack-y-1.5">
-                <h2 className="text-2xl font-black text-slate-800">Payment pending</h2>
-                <p className="text-sm text-slate-500">
-                  We haven&apos;t received a confirmation yet. If your PIN was accepted, the payment will be reflected shortly.
-                </p>
-              </div>
-              <div className="bg-amber-50 border border-amber-100 rounded-xl px-4 py-3 text-left">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-500 mb-1">What to do</p>
-                <p className="text-sm text-slate-600">
+              <h2 className="mt-6 text-xl font-bold text-[#2e1c0e]">Payment pending</h2>
+              <p className="mt-1.5 max-w-[300px] text-sm text-[#7d6855]">
+                We haven&apos;t received a confirmation yet. If your PIN was accepted, it will show shortly.
+              </p>
+              <div className="mt-6 w-full rounded-2xl border border-[#ece3d3] bg-white/70 px-4 py-3 text-left">
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-[#754319]/50">What to do</p>
+                <p className="text-sm text-[#5b4636]">
                   Check your bank statement or contact Nib Bank if the amount was debited but not confirmed here.
                 </p>
               </div>
-              <button className={`w-full h-14 rounded-2xl font-bold text-base ${GOLD_BUTTON}`} onClick={resetForNewPayment}>
+              <button className={`mt-8 w-full h-12 rounded-xl font-semibold text-[15px] ${GOLD_BUTTON}`} onClick={resetForNewPayment}>
                 Back to payment
               </button>
             </div>
@@ -547,7 +568,6 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
 
   /* ───────────────────────── Input wizard ───────────────────────── */
 
-  const title = step === "review" ? (askTable ? "Select table" : "Review & pay") : STEP_TITLES[step]
   const isLastStep = stepIndex === steps.length - 1
   const slideClass =
     direction === "forward" ? "animate-in fade-in slide-in-from-right-8 duration-300" : "animate-in fade-in slide-in-from-left-8 duration-300"
@@ -555,45 +575,50 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
   return (
     <div className="min-h-dvh bg-[#F7F3EC] flex flex-col">
       {/* ── Header: stays put while the page scrolls ── */}
-      <header className="sticky top-0 z-30 rounded-b-[28px] bg-[linear-gradient(135deg,#fffaf0_0%,#fdf1d4_45%,#f8d98a_100%)] px-5 pt-[max(env(safe-area-inset-top),12px)] pb-5 text-[#3b2410] shadow-md shadow-amber-900/10 border-b border-[#f8b513]/20">
+      <header className="sticky top-0 z-30 border-b border-[#f8b513]/15 bg-[linear-gradient(135deg,#fffaf0_0%,#fdf1d4_60%,#f9e2a4_100%)] px-5 pt-[max(env(safe-area-inset-top),10px)] pb-3.5">
         <div className="max-w-md mx-auto">
-          <div className="flex items-center justify-between h-10">
-            {stepIndex > 0 ? (
-              <button
-                type="button"
-                onClick={goBack}
-                className="-ml-2 flex h-10 w-10 items-center justify-center rounded-full text-[#5b371f] hover:bg-[#754319]/10 active:scale-95 transition"
-                aria-label="Back"
-              >
-                <ArrowLeft className="h-5 w-5" />
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-amber-900 flex items-center justify-center shadow-xs">
-                  <img src="/niblogo.png" alt="" className="w-5 h-5 object-contain" />
-                </div>
-                <span className="text-sm font-bold tracking-wide text-[#5b371f]">Nib Bank</span>
-              </div>
-            )}
-            <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#754319]/60">
-              {stepIndex + 1} / {steps.length}
-            </span>
+          <div className="grid h-11 grid-cols-[2.5rem_1fr_2.5rem] items-center">
+            <button
+              type="button"
+              onClick={goBack}
+              disabled={stepIndex === 0}
+              className="-ml-2 flex h-10 w-10 items-center justify-center rounded-full text-[#5b371f] transition hover:bg-[#754319]/[0.06] active:scale-95 disabled:pointer-events-none disabled:opacity-0"
+              aria-label="Back"
+              aria-hidden={stepIndex === 0}
+              tabIndex={stepIndex === 0 ? -1 : 0}
+            >
+              <ChevronLeft className="h-5 w-5" strokeWidth={2} />
+            </button>
+
+            <div className="flex min-w-0 items-center justify-center gap-2">
+              <img src="/niblogo.png" alt="" className="h-6 w-6 shrink-0 object-contain" />
+              <p className="truncate text-[13px] leading-none tracking-[0.01em] text-[#3b2410]">
+                <span className="font-semibold">NibTera</span>
+                <span className="font-medium text-[#754319]/70"> Merchant QR</span>
+              </p>
+            </div>
+
+            <p className="text-right text-[12px] font-medium tabular-nums tracking-wide text-[#9a8570]" aria-label={`Step ${stepIndex + 1} of ${steps.length}`}>
+              <span className="text-[#3b2410]">{stepIndex + 1}</span> / {steps.length}
+            </p>
           </div>
 
-          <div className="mt-3 flex gap-1.5" aria-hidden>
+          <div
+            className="mt-2 flex gap-1"
+            role="progressbar"
+            aria-valuemin={1}
+            aria-valuemax={steps.length}
+            aria-valuenow={stepIndex + 1}
+            aria-label="Payment progress"
+          >
             {steps.map((s, i) => (
-              <div key={s} className="h-1 flex-1 rounded-full bg-[#754319]/12 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-linear-to-r from-[#f8b513] to-[#754319] transition-all duration-500"
-                  style={{ width: i <= stepIndex ? "100%" : "0%" }}
-                />
-              </div>
+              <span
+                key={s}
+                className={`h-[3px] flex-1 rounded-full transition-colors duration-500 ${i <= stepIndex ? "bg-[#e3a514]" : "bg-[#754319]/10"}`}
+              />
             ))}
           </div>
 
-          <h1 key={`title-${step}`} className={`mt-4 text-2xl font-black tracking-tight ${slideClass}`}>
-            {title}
-          </h1>
         </div>
       </header>
 
@@ -607,142 +632,139 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
           }}
         >
           <div key={step} className={slideClass}>
-            {step === "merchant" && merchant && (
-              <div className="stack-y-3">
-                <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 pt-8 pb-6 text-center">
-                  <div className="mx-auto w-24 h-24 rounded-full p-[3px] bg-linear-to-br from-[#f4db9f] via-[#f8b513] to-[#754319] shadow-lg shadow-amber-900/20">
-                    <div className="w-full h-full rounded-full bg-white flex items-center justify-center overflow-hidden">
-                      {merchant.logoUrl ? (
-                        <img src={merchant.logoUrl} alt={merchant.name} className="w-full h-full object-contain" />
-                      ) : (
-                        <span className="text-[#754319] font-black text-3xl uppercase">{merchant.name?.charAt(0)}</span>
+            {step === "form" && merchant && (
+              <div className="stack-y-6 pt-2">
+                {/* Who they're paying */}
+                <div className="rounded-3xl border border-[#f8b513]/25 bg-[linear-gradient(135deg,#fffaf0_0%,#fdf1d4_55%,#f9e2a4_100%)] p-4">
+                  <div className="flex items-center gap-3">
+                    <div className="h-12 w-12 shrink-0 rounded-full p-[2px] bg-linear-to-br from-[#f4db9f] via-[#f8b513] to-[#754319]">
+                      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white">
+                        {merchant.logoUrl ? (
+                          <img src={merchant.logoUrl} alt={merchant.name} className="h-full w-full object-contain" />
+                        ) : (
+                          <span className="text-lg font-black uppercase text-[#754319]">{merchant.name?.charAt(0)}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="line-clamp-2 wrap-break-word text-base font-bold leading-snug text-[#2e1c0e]">{merchant.name}</p>
+                      {merchant.accountNumber && (
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(merchant.accountNumber)}
+                          className="mt-0.5 flex items-center gap-1.5 font-mono text-[13px] tracking-wide text-[#754319]/80 active:scale-[0.98] transition"
+                          aria-label="Copy account number"
+                        >
+                          {merchant.accountNumber}
+                          {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5 text-[#754319]/50" />}
+                        </button>
                       )}
                     </div>
-                  </div>
-                  <h2 className="mt-4 text-xl font-black text-slate-900 wrap-break-word line-clamp-3">{merchant.name}</h2>
-                  <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
-                    <BadgeCheck className="w-3.5 h-3.5" /> Verified merchant
-                  </div>
-
-                  {merchant.accountNumber && (
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(merchant.accountNumber)}
-                      className="mt-6 w-full flex items-center justify-between rounded-2xl bg-[#fbf6ec] border border-amber-100 px-4 py-3.5 active:scale-[0.99] transition"
-                      aria-label="Copy account number"
-                    >
-                      <div className="text-left">
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-[#754319]/50">Account number</p>
-                        <p className="mt-0.5 font-mono text-base font-semibold tracking-wider text-slate-800">{merchant.accountNumber}</p>
+                    {tableFromLink && tableNo && (
+                      <div className="shrink-0 rounded-xl bg-white/70 px-3 py-1.5 text-center text-[#5b371f]">
+                        <p className="text-[9px] font-bold uppercase tracking-widest text-[#754319]/60">Table</p>
+                        <p className="max-w-[80px] text-sm font-black leading-tight wrap-break-word">{tableNo}</p>
                       </div>
-                      {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4 text-[#754319]/50" />}
-                    </button>
-                  )}
-
-                  {tableFromLink && tableNo && (
-                    <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-[#2b1709] px-4 py-3 text-white">
-                      <span className="flex shrink-0 items-center gap-2 text-sm text-amber-100/80">
-                        <UtensilsCrossed className="w-4 h-4" /> Table
-                      </span>
-                      <span className="min-w-0 text-right text-lg font-black wrap-break-word">{tableNo}</span>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
 
-                <div className="bg-white rounded-2xl shadow-xs border border-slate-100 px-4 py-3.5">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Pay with</p>
-                  <div className="mt-2 grid grid-cols-2 gap-2">
-                    <div className="flex items-center gap-2 rounded-xl border-2 border-[#f8b513] bg-amber-50/50 px-3 py-2.5">
-                      <span className="text-sm font-bold text-slate-800">Nib Bank</span>
-                      <CheckCircle2 className="ml-auto w-4 h-4 text-[#f8b513]" />
+                <div>
+                  <p className="mb-2 px-1 text-sm font-semibold text-[#3b2410]">Pay with</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex h-12 items-center gap-2 rounded-2xl border-2 border-[#f8b513] bg-white px-4">
+                      <span className="text-sm font-bold text-[#2e1c0e]">Nib Bank</span>
+                      <CheckCircle2 className="ml-auto h-4 w-4 text-[#e3a514]" />
                     </div>
-                    <div className="flex items-center gap-2 rounded-xl border border-slate-100 px-3 py-2.5 opacity-50">
-                      <Wallet className="w-4 h-4 text-slate-400" />
+                    <div className="flex h-12 items-center gap-2 rounded-2xl border-2 border-[#ece3d3] bg-white/50 px-4 opacity-60">
+                      <Wallet className="h-4 w-4 text-slate-400" />
                       <span className="text-sm text-slate-500">Telebirr</span>
                       <span className="ml-auto text-[9px] font-bold uppercase tracking-wider text-slate-400">Soon</span>
                     </div>
                   </div>
                 </div>
-              </div>
-            )}
 
-            {step === "phone" && (
-              <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-5 py-6">
-                <div
-                  className={`flex items-center gap-3 rounded-2xl border-2 px-4 h-16 transition-colors ${
-                    stepError ? "border-rose-300 bg-rose-50/30" : "border-slate-100 focus-within:border-[#f8b513] bg-[#fdfbf7]"
-                  }`}
-                >
-                  <Phone className="w-5 h-5 text-[#b4760f] shrink-0" />
-                  <input
-                    ref={inputRef}
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel"
-                    enterKeyHint="next"
-                    placeholder="09 1234 5678"
-                    aria-label="Phone number"
-                    value={phone}
-                    onChange={(e) => {
-                      setStepError(null)
-                      const val = e.target.value.replace(/[^\d+]/g, "")
-                      if (val.length <= 13) setPhone(val)
-                    }}
-                    className="flex-1 min-w-0 bg-transparent text-xl font-bold tracking-wide text-slate-900 outline-hidden placeholder:text-slate-300 placeholder:font-medium"
-                  />
-                  {phone && (
-                    <button
-                      type="button"
-                      onClick={() => setPhone("")}
-                      className="text-slate-300 hover:text-slate-500 transition-colors"
-                      aria-label="Clear phone"
-                    >
-                      <XCircle className="w-5 h-5" />
-                    </button>
-                  )}
+                <div>
+                  <label htmlFor="qr-phone" className="mb-2 block px-1 text-sm font-semibold text-[#3b2410]">
+                    Phone number
+                  </label>
+                  <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 h-14 transition-colors ${stepError?.field === "qr-phone" ? "border-rose-300" : "border-[#ece3d3] focus-within:border-[#f8b513]"}`}>
+                    <Phone className="w-5 h-5 text-[#b4760f] shrink-0" />
+                    <input
+                      id="qr-phone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      enterKeyHint="next"
+                      placeholder="09 1234 5678"
+                      value={phone}
+                      onChange={(e) => {
+                        setStepError(null)
+                        const val = e.target.value.replace(/[^\d+]/g, "")
+                        if (val.length <= 13) setPhone(val)
+                      }}
+                      className="flex-1 min-w-0 bg-transparent text-lg font-bold tracking-wide text-slate-900 outline-hidden placeholder:text-slate-300 placeholder:font-medium"
+                    />
+                    {phone && (
+                      <button
+                        type="button"
+                        onClick={() => setPhone("")}
+                        className="text-slate-300 hover:text-slate-500 transition-colors"
+                        aria-label="Clear phone"
+                      >
+                        <XCircle className="w-5 h-5" />
+                      </button>
+                    )}
+                  </div>
+                  {stepError?.field === "qr-phone" && <FieldError message={stepError.message} />}
+                  <p className="mt-2 px-1 text-xs text-[#7d6855]">A USSD prompt will be sent to this number.</p>
                 </div>
-                <p className="mt-3 px-1 text-xs text-slate-500">A USSD prompt will be sent to this number.</p>
               </div>
             )}
 
             {step === "order" && (
-              <div className="stack-y-3">
-                {/* Amount */}
-                <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 py-5 text-center">
-                  {hasCatalog ? (
-                    <p className={`font-black tracking-tight tabular-nums text-slate-900 ${cartTotal >= 100000 ? "text-3xl" : "text-4xl"}`}>
-                      <span className="text-base font-bold text-slate-400 mr-1.5 align-middle">ETB</span>
-                      {formatEtb(cartTotal)}
-                    </p>
-                  ) : (
-                    <div className="flex items-baseline justify-center gap-2">
-                      <span className="text-lg font-bold text-slate-400">ETB</span>
+              <div className="stack-y-6 pt-2">
+                {askTable && (
+                  <div>
+                  <label htmlFor="qr-table" className="mb-2 block px-1 text-sm font-semibold text-[#3b2410]">
+                    Table number <span className="font-normal text-[#9a8570]">(optional)</span>
+                  </label>
+                    <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 h-14 transition-colors ${stepError?.field === "qr-table" ? "border-rose-300" : "border-[#ece3d3] focus-within:border-[#f8b513]"}`}>
+                      <UtensilsCrossed className="w-5 h-5 text-[#b4760f] shrink-0" />
                       <input
-                        ref={inputRef}
+                        id="qr-table"
                         type="text"
-                        inputMode="decimal"
-                        enterKeyHint="next"
-                        placeholder="0.00"
-                        value={amount}
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        enterKeyHint="done"
+                        placeholder="e.g. 12"
+                        maxLength={TABLE_NO_MAX_LENGTH}
+                        value={tableNo}
                         onChange={(e) => {
-                          const val = e.target.value
-                          if (val === "" || AMOUNT_PATTERN.test(val)) {
-                            setStepError(null)
-                            setAmount(val)
-                          }
+                          setStepError(null)
+                          setTableNo(e.target.value)
                         }}
-                        // Grows with the digits so "ETB" stays snug against the number.
-                        style={{ width: `${Math.max(amount.length, 4) * 0.62}em` }}
-                        className={`bg-transparent font-black tracking-tight tabular-nums ${amount.length > 6 ? "text-4xl" : "text-5xl"} text-slate-900 outline-hidden placeholder:text-slate-200 max-w-[75%]`}
-                        aria-label="Amount in ETB"
+                        className="flex-1 min-w-0 bg-transparent text-lg font-bold tracking-wide text-slate-900 outline-hidden placeholder:text-slate-300 placeholder:font-medium"
                       />
                     </div>
-                  )}
-                </div>
+                  {stepError?.field === "qr-table" && <FieldError message={stepError.message} />}
+                  </div>
+                )}
 
+                {hasCatalog ? (
+                  <div>
+                    <div className="mb-2 flex items-baseline justify-between gap-3 px-1">
+                      <p className="text-sm font-semibold text-[#3b2410]">Order</p>
+                      {cartTotal > 0 && (
+                        <p className="text-sm font-bold tabular-nums text-[#3b2410] animate-in fade-in" aria-live="polite">
+                          <span className="mr-1 text-xs font-semibold text-[#754319]/60">ETB</span>
+                          {formatEtb(cartTotal)}
+                        </p>
+                      )}
+                    </div>
                 {/* Menu: scrolls inside its own box */}
                 {hasCatalog && (
-                  <div className="bg-white rounded-[24px] shadow-xs border border-slate-100 overflow-hidden">
+                  <div id="qr-order" tabIndex={-1} className={`bg-white rounded-2xl border-2 overflow-hidden outline-hidden ${stepError?.field === "qr-order" ? "border-rose-300" : "border-[#ece3d3]"}`}>
                     <div className="p-3 border-b border-slate-100">
                       <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 h-11">
                         <Search className="w-4 h-4 text-slate-400" />
@@ -760,7 +782,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                         )}
                       </div>
                     </div>
-                    <ul className="max-h-[max(220px,calc(100dvh-430px))] overflow-y-auto overscroll-contain divide-y divide-slate-100">
+                    <ul className="max-h-[340px] overflow-y-auto overscroll-contain divide-y divide-slate-100">
                       {filteredCatalogItems.length === 0 ? (
                         <li className="px-4 py-6 text-center text-sm text-slate-400">No matching items</li>
                       ) : (
@@ -822,51 +844,61 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                   </div>
                 )}
 
-                {/* Amount-only merchants still need to know what the payment is for. */}
-                {!hasCatalog && (
-                  <div className="flex items-center gap-2.5 bg-white rounded-2xl shadow-xs border border-slate-100 px-4 h-14">
-                    <FileText className="w-4 h-4 text-[#b4760f] shrink-0" />
-                    <input
-                      type="text"
-                      enterKeyHint="next"
-                      placeholder="Description"
-                      aria-label="Description"
-                      maxLength={NOTE_MAX_LENGTH}
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      className="flex-1 min-w-0 bg-transparent text-sm font-medium text-slate-800 outline-hidden placeholder:text-slate-400"
-                    />
+                    {stepError?.field === "qr-order" && <FieldError message={stepError.message} />}
                   </div>
+                ) : (
+                  <>
+                    <div>
+                  <label htmlFor="qr-amount" className="mb-2 block px-1 text-sm font-semibold text-[#3b2410]">
+                    Amount
+                  </label>
+                      <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 h-14 transition-colors ${stepError?.field === "qr-amount" ? "border-rose-300" : "border-[#ece3d3] focus-within:border-[#f8b513]"}`}>
+                        <span className="text-sm font-bold text-[#754319]/60">ETB</span>
+                        <input
+                          id="qr-amount"
+                          type="text"
+                          inputMode="decimal"
+                          enterKeyHint="next"
+                          placeholder="0.00"
+                          value={amount}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            if (val === "" || AMOUNT_PATTERN.test(val)) {
+                              setStepError(null)
+                              setAmount(val)
+                            }
+                          }}
+                          className="flex-1 min-w-0 bg-transparent text-lg font-bold tabular-nums text-slate-900 outline-hidden placeholder:text-slate-300 placeholder:font-medium"
+                        />
+                      </div>
+                  {stepError?.field === "qr-amount" && <FieldError message={stepError.message} />}
+                    </div>
+                    <div>
+                  <label htmlFor="qr-note" className="mb-2 block px-1 text-sm font-semibold text-[#3b2410]">
+                    Description <span className="font-normal text-[#9a8570]">(optional)</span>
+                  </label>
+                      <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 h-14 transition-colors ${stepError?.field === "qr-note" ? "border-rose-300" : "border-[#ece3d3] focus-within:border-[#f8b513]"}`}>
+                        <FileText className="w-5 h-5 text-[#b4760f] shrink-0" />
+                        <input
+                          id="qr-note"
+                          type="text"
+                          enterKeyHint="next"
+                          placeholder="What is this payment for?"
+                          maxLength={NOTE_MAX_LENGTH}
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          className="flex-1 min-w-0 bg-transparent text-sm font-medium text-slate-800 outline-hidden placeholder:text-slate-400"
+                        />
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             )}
 
             {step === "review" && (
               <div className="stack-y-3">
-                {askTable && (
-                  <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 py-6 text-center">
-                    <div className="mx-auto w-12 h-12 rounded-2xl bg-[#fbf6ec] flex items-center justify-center">
-                      <UtensilsCrossed className="w-5 h-5 text-[#b4760f]" />
-                    </div>
-                    <input
-                      ref={inputRef}
-                      type="text"
-                      autoComplete="off"
-                      autoCapitalize="characters"
-                      enterKeyHint="done"
-                      placeholder="Table no."
-                      aria-label="Table number"
-                      maxLength={TABLE_NO_MAX_LENGTH}
-                      value={tableNo}
-                      onChange={(e) => {
-                        setStepError(null)
-                        setTableNo(e.target.value)
-                      }}
-                      className={`mt-3 w-full bg-transparent text-center font-black ${tableNo.length > 8 ? "text-2xl" : "text-4xl"} tracking-tight text-slate-900 outline-hidden placeholder:text-slate-200`}
-                    />
-                    <div className="mx-auto mt-2 h-px w-32 bg-linear-to-r from-transparent via-amber-300 to-transparent" />
-                  </div>
-                )}
+                <p className="px-1 pt-2 text-sm font-semibold text-[#3b2410]">Payment details</p>
 
                 {/* Summary */}
                 <div className="bg-white rounded-[24px] shadow-xs border border-slate-100 overflow-hidden">
@@ -887,7 +919,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                   </div>
 
                   <div className="px-4 py-3 stack-y-2 text-sm">
-                    {tableEnabled && <SummaryRow label="Table" value={normalizeTableNo(tableNo)} />}
+                    {tableEnabled && normalizeTableNo(tableNo) && <SummaryRow label="Table" value={normalizeTableNo(tableNo)} />}
                     <SummaryRow label="Phone" value={phone} />
                     {!hasCatalog && note.trim() && <SummaryRow label="Description" value={note.trim()} />}
                   </div>
@@ -913,11 +945,6 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               </div>
             )}
 
-            {stepError && (
-              <p role="alert" className="mt-3 flex items-center justify-center gap-1.5 text-sm font-medium text-rose-600 animate-in fade-in">
-                <XCircle className="w-4 h-4" /> {stepError}
-              </p>
-            )}
           </div>
 
           {/* ── Action bar ── */}
@@ -926,16 +953,14 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               <button
                 type="submit"
                 disabled={isProcessing}
-                className={`w-full h-14 rounded-2xl font-bold text-base flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 ${GOLD_BUTTON}`}
+                className={`w-full h-12 rounded-xl font-semibold text-[15px] flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60 ${GOLD_BUTTON}`}
               >
                 {isProcessing ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
                 ) : isLastStep ? (
                   "Pay"
                 ) : (
-                  <>
-                    Continue
-                  </>
+                  "Continue"
                 )}
               </button>
             </div>
@@ -943,6 +968,14 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
         </form>
       </main>
     </div>
+  )
+}
+
+function FieldError({ message }: { message: string }) {
+  return (
+    <p role="alert" className="mt-2 flex items-center gap-1.5 px-1 text-xs font-medium text-rose-600 animate-in fade-in">
+      <XCircle className="h-3.5 w-3.5 shrink-0" /> {message}
+    </p>
   )
 }
 
@@ -957,7 +990,7 @@ function SummaryRow({ label, value }: { label: string; value?: string | null }) 
 
 function MerchantStrip({ merchant, tableNo }: { merchant: any; tableNo: string | null }) {
   return (
-    <div className="bg-white rounded-2xl px-4 py-3.5 flex items-center gap-3 shadow-xs border border-slate-100">
+    <div className="rounded-2xl border border-[#ece3d3] bg-white/70 px-4 py-3 flex items-center gap-3">
       <div className="w-11 h-11 rounded-full p-[2px] bg-linear-to-br from-[#f4db9f] to-[#754319] shrink-0">
         <div className="w-full h-full rounded-full bg-white flex items-center justify-center overflow-hidden">
           {merchant.logoUrl ? (
@@ -969,14 +1002,11 @@ function MerchantStrip({ merchant, tableNo }: { merchant: any; tableNo: string |
       </div>
       <div className="min-w-0 flex-1">
         <p className="font-bold text-slate-900 text-sm line-clamp-2 wrap-break-word">{merchant.name}</p>
-        <div className="flex items-center gap-1 mt-0.5">
-          <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          <span className="text-xs text-emerald-700 font-semibold">Verified merchant</span>
-        </div>
+        {merchant.accountNumber && <p className="mt-0.5 font-mono text-xs text-[#9a8570]">{merchant.accountNumber}</p>}
       </div>
       {tableNo && (
-        <div className="shrink-0 rounded-xl bg-[#2b1709] px-3 py-1.5 text-center text-white">
-          <p className="text-[8px] font-bold uppercase tracking-widest text-amber-200/70">Table</p>
+        <div className="shrink-0 rounded-xl border border-amber-200/70 bg-[#fdf1d4] px-3 py-1.5 text-center text-[#5b371f]">
+          <p className="text-[8px] font-bold uppercase tracking-widest text-[#754319]/60">Table</p>
           <p className="max-w-[88px] text-sm font-black leading-tight wrap-break-word">{tableNo}</p>
         </div>
       )}

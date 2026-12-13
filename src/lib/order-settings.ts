@@ -22,7 +22,11 @@ export const DEFAULT_ORDER_SETTINGS: OrderSettings = {
   newBadgeMinutes: 30,
 }
 
-export const NEW_BADGE_MINUTES_OPTIONS = [10, 15, 30, 45, 60] as const
+/**
+ * QR orders stay on the dashboard's New orders panel until someone marks them served.
+ * This is only a safety net, so a forgotten order doesn't sit at the top for hours.
+ */
+export const NEW_ORDERS_MAX_MINUTES = 120
 export const NEW_BADGE_MINUTES_MIN = 5
 export const NEW_BADGE_MINUTES_MAX = 240
 

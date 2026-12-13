@@ -72,12 +72,22 @@ import { useToast } from "@/hooks/use-toast"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { PrintOrderButton } from "@/components/merchant/print-order-button"
 import { NewOrdersPanel } from "@/components/merchant/new-orders-panel"
-import { orderSettingsFromMerchant } from "@/lib/order-settings"
+import { NEW_ORDERS_MAX_MINUTES, orderSettingsFromMerchant } from "@/lib/order-settings"
 import { isQrCustomerTransaction } from "@/lib/transaction-initiator"
 import { playOrderChime, unlockOrderChime } from "@/lib/order-chime"
 
 /** How often the dashboard checks for new QR orders while the New orders panel is on. */
 const NEW_ORDERS_POLL_MS = 8000
+
+/**
+ * A response that left the server before an order was marked served must not bring it
+ * back. Served is one-way, so a served copy we already hold always wins.
+ */
+function keepServed(prev: any[], incoming: any[]): any[] {
+  const served = new Map(prev.filter((t) => t.printInfo?.servedAt).map((t) => [t.id, t.printInfo]))
+  if (served.size === 0) return incoming
+  return incoming.map((t) => (t.printInfo?.servedAt || !served.has(t.id) ? t : { ...t, printInfo: served.get(t.id) }))
+}
 
 export default function MerchantDashboard({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
@@ -401,7 +411,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
           const sorted = newTransactions.sort((a: any, b: any) =>
             new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
           );
-          setTransactions(sorted);
+          setTransactions((prev) => keepServed(prev, sorted));
           const live = sorted.some((tx: { status: TransactionStatus }) => nonTerminalStatuses.includes(tx.status));
           if (!live) clearInterval(interval);
         }
@@ -430,7 +440,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   // only the badge window, not the whole history.
   useEffect(() => {
     if (!orderSettings.newBadgeEnabled) return
-    const windowMs = orderSettings.newBadgeMinutes * 60_000
+    const windowMs = NEW_ORDERS_MAX_MINUTES * 60_000
     let offset = 0
     let cancelled = false
 
@@ -449,7 +459,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         if (cancelled || recent.length === 0) return
         setTransactions((prev) => {
           const byId = new Map(prev.map((t) => [t.id, t]))
-          for (const t of recent) byId.set(t.id, t)
+          for (const t of keepServed(prev, recent)) byId.set(t.id, t)
           return [...byId.values()].sort(
             (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
           )
@@ -465,40 +475,40 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
       cancelled = true
       clearInterval(interval)
     }
-  }, [id, orderSettings.newBadgeEnabled, orderSettings.newBadgeMinutes])
+  }, [id, orderSettings.newBadgeEnabled])
 
-  // Orders staff have marked as handled on this device; they leave the panel early.
-  const dismissedKey = `nibtera:dismissed-orders:${id}`
-  const [dismissedOrderIds, setDismissedOrderIds] = useState<Set<string>>(new Set())
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(dismissedKey)
-      if (raw) setDismissedOrderIds(new Set(JSON.parse(raw)))
-    } catch {
-      // Unreadable storage just means nothing is dismissed.
-    }
-  }, [dismissedKey])
-  const dismissOrder = useCallback(
-    (txId: string) => {
-      setDismissedOrderIds((prev) => {
-        const next = new Set(prev)
-        next.add(txId)
-        try {
-          // Only recent ids matter; cap so the list can't grow forever.
-          localStorage.setItem(dismissedKey, JSON.stringify([...next].slice(-200)))
-        } catch {
-          // Storage full or blocked: the dismissal still holds for this session.
-        }
-        return next
-      })
+  // Served is saved on the order, so it leaves the panel on every device (the
+  // New orders poll picks it up elsewhere within a few seconds).
+  const markServed = useCallback(
+    async (txId: string) => {
+      const setServed = (servedAt: string | null) =>
+        setTransactions((prev) =>
+          prev.map((t) =>
+            t.id === txId ? { ...t, printInfo: { tableNo: null, shift: null, ...t.printInfo, servedAt } } : t
+          )
+        )
+      setServed(new Date().toISOString())
+      try {
+        const res = await fetch(`/api/transactions/${txId}/served`, { method: "POST" })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || "Try again")
+        setTransactions((prev) => prev.map((t) => (t.id === txId ? { ...t, printInfo: data } : t)))
+      } catch (e) {
+        setServed(null)
+        toast({
+          variant: "destructive",
+          title: "Couldn't mark as served",
+          description: e instanceof Error ? e.message : "Try again",
+        })
+      }
     },
-    [dismissedKey]
+    [toast]
   )
 
   /** Paid QR orders still inside the badge window, newest first. */
   const newOrderIds = useMemo(() => {
     if (!orderSettings.newBadgeEnabled) return new Set<string>()
-    const windowMs = orderSettings.newBadgeMinutes * 60_000
+    const windowMs = NEW_ORDERS_MAX_MINUTES * 60_000
     return new Set(
       transactions
         .filter(
@@ -509,11 +519,11 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         )
         .map((tx) => tx.id as string)
     )
-  }, [transactions, orderSettings.newBadgeEnabled, orderSettings.newBadgeMinutes, serverNowMs])
+  }, [transactions, orderSettings.newBadgeEnabled, serverNowMs])
 
   const newOrders = useMemo(
-    () => transactions.filter((tx) => newOrderIds.has(tx.id) && !dismissedOrderIds.has(tx.id)),
-    [transactions, newOrderIds, dismissedOrderIds]
+    () => transactions.filter((tx) => newOrderIds.has(tx.id) && !tx.printInfo?.servedAt),
+    [transactions, newOrderIds]
   )
 
   // Chime when a QR order is paid. Per device, so the kitchen tablet can ring while the
@@ -1936,11 +1946,10 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         <NewOrdersPanel
           orders={newOrders}
           merchantName={merchant.name}
-          badgeMinutes={orderSettings.newBadgeMinutes}
           serverNowMs={serverNowMs}
           printEnabled={orderSettings.printEnabled}
           currency={(tx) => transactionCurrency(tx, merchant)}
-          onDismiss={dismissOrder}
+          onDismiss={markServed}
           soundOn={orderSoundOn}
           onToggleSound={toggleOrderSound}
           onPrintInfoSaved={(txId, printInfo) =>
@@ -1969,20 +1978,6 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
               {recentTransactions.map((tx) => (
                 <div key={tx.id} className="group flex flex-col gap-3 rounded-2xl border border-amber-200/30 bg-linear-to-r from-amber-50/50 to-white/50 p-3 transition-all hover:-translate-y-0.5 hover:shadow-lg hover:shadow-amber-200/20 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
-                    {(newOrderIds.has(tx.id) || tx.printInfo?.tableNo) && (
-                      <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                        {newOrderIds.has(tx.id) && (
-                          <span className="rounded-full bg-[#f8b513] px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-[#3b2410]">
-                            New
-                          </span>
-                        )}
-                        {tx.printInfo?.tableNo && (
-                          <span className="rounded-full border border-amber-300/60 bg-white px-2 py-0.5 text-[10px] font-bold text-[#754319]">
-                            Table {tx.printInfo.tableNo}
-                          </span>
-                        )}
-                      </div>
-                    )}
                     <p className="text-sm font-medium text-[#5b371f] wrap-break-word">{tx.description}</p>
                     <p className="text-xs leading-5 text-amber-800/60 wrap-break-word">{tx.payerPhone || "Web checkout"} • {paymentMethodLabel(tx.paymentMethod)} • {new Date(tx.timestamp).toLocaleDateString(undefined, { timeZone: ADDIS_TIME_ZONE })}</p>
                   </div>

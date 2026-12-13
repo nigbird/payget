@@ -1,17 +1,13 @@
 "use client"
 
 import { useEffect, useState, type ComponentType } from "react"
-import { BellRing, Hash, Loader2, Printer, QrCode, Timer } from "lucide-react"
+import { BellRing, Hash, Loader2, Printer, QrCode } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 import { useToast } from "@/hooks/use-toast"
-import {
-  DEFAULT_ORDER_SETTINGS,
-  NEW_BADGE_MINUTES_OPTIONS,
-  type OrderSettings,
-} from "@/lib/order-settings"
+import { DEFAULT_ORDER_SETTINGS, type OrderSettings } from "@/lib/order-settings"
 import { parseTableList, printTableStickers } from "@/lib/table-stickers"
 
 type Props = { merchantId: string; merchantName: string; canManage: boolean }
@@ -77,19 +73,16 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
 
   return (
     <div className="stack-y-6">
-      <Card className="rounded-2xl border-[#f8b513]/30 bg-linear-to-br from-[#fff9ef] to-[#fdf1d4] shadow-xs">
+      <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
         <CardHeader className="pb-2">
           <CardTitle className="text-lg text-[#5b371f]">Orders</CardTitle>
-          <p className="text-sm text-[#754319]/70">
-            Turn on the order features your business uses. Restaurants and cafés usually want all of them.
-            {!canManage && " Only an account admin can change these."}
-          </p>
+          {!canManage && <p className="text-sm text-[#754319]/70">Only an account admin can change these.</p>}
         </CardHeader>
         <CardContent className="divide-y divide-[#754319]/10 p-0">
           <SettingRow
             icon={Hash}
             title="Table number on QR payments"
-            description="Customers who scan your QR code enter their table number before paying. It appears on the order, the printed ticket and the customer's payment description (e.g. “Table 10”)."
+            description="Customers can add a table number when they pay."
             checked={settings.qrTableEnabled}
             disabled={!canManage || saving !== null}
             busy={saving === "qrTableEnabled"}
@@ -100,40 +93,16 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
           <SettingRow
             icon={BellRing}
             title="New orders panel"
-            description="Paid QR orders appear at the top of your dashboard with a NEW badge, then drop off automatically after the time below."
+            description="Show QR payments at the top of the dashboard until they're served."
             checked={settings.newBadgeEnabled}
             disabled={!canManage || saving !== null}
             busy={saving === "newBadgeEnabled"}
             onChange={(v) => update("newBadgeEnabled", v)}
-          >
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-[#754319]/70">
-                <Timer className="h-3.5 w-3.5" /> Keep as new for
-              </span>
-              {NEW_BADGE_MINUTES_OPTIONS.map((m) => {
-                const active = settings.newBadgeMinutes === m
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    disabled={!canManage || !settings.newBadgeEnabled || saving !== null}
-                    onClick={() => update("newBadgeMinutes", m)}
-                    className={`h-8 rounded-full border px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      active
-                        ? "border-[#754319] bg-[#754319] text-white"
-                        : "border-[#754319]/20 bg-white text-[#754319] hover:bg-[#fdf6e7]"
-                    }`}
-                  >
-                    {m} min
-                  </button>
-                )
-              })}
-            </div>
-          </SettingRow>
+          />
           <SettingRow
             icon={Printer}
             title="Print order button"
-            description="Show the printer icon next to each payment so staff can print a kitchen or bar ticket."
+            description="Show a print button on each payment."
             checked={settings.printEnabled}
             disabled={!canManage || saving !== null}
             busy={saving === "printEnabled"}
@@ -166,7 +135,7 @@ function SettingRow({
 }) {
   return (
     <div className="flex gap-4 px-6 py-5">
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#f8b513]/30 bg-white">
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#f8b513]/30 bg-[#fdf6e7]">
         <Icon className="h-5 w-5 text-[#754319]" />
       </div>
       <div className="min-w-0 flex-1">
@@ -223,20 +192,19 @@ function TableStickers({ merchantId, merchantName }: { merchantId: string; merch
   }
 
   return (
-    <div className="mt-4 rounded-2xl border border-[#754319]/10 bg-white p-4">
+    <div className="mt-4 rounded-2xl border border-[#754319]/10 bg-[#fdfbf7] p-4">
       <div className="flex items-center gap-2">
         <QrCode className="h-4 w-4 text-[#754319]" />
         <p className="text-sm font-semibold text-[#5b371f]">Table QR codes</p>
       </div>
       <p className="mt-1 text-xs leading-5 text-[#754319]/70">
-        Print a QR sticker for each table. Customers who scan one skip typing their table number. Your main payment QR
-        still works and asks for the table.
+        One QR per table. Customers won&apos;t need to type the table.
       </p>
       {token === undefined ? (
         <Loader2 className="mt-3 h-4 w-4 animate-spin text-[#754319]/60" />
       ) : token === null ? (
         <p className="mt-3 text-xs font-medium text-amber-700">
-          Your payment QR isn&apos;t active yet. Ask your bank to enable QR payments first.
+          QR payments aren&apos;t enabled for this account yet.
         </p>
       ) : (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-start">
@@ -251,7 +219,7 @@ function TableStickers({ merchantId, merchantName }: { merchantId: string; merch
             <p className={`mt-1 text-[11px] ${parsed.error ? "text-rose-600" : "text-[#754319]/60"}`}>
               {parsed.error ??
                 (parsed.tables.length === 0
-                  ? "Enter table numbers, e.g. 1-12 or A1, A2"
+                  ? "e.g. 1-12 or A1, A2"
                   : `${parsed.tables.length} sticker${parsed.tables.length === 1 ? "" : "s"}: ${parsed.tables.slice(0, 6).join(", ")}${parsed.tables.length > 6 ? "…" : ""}`)}
             </p>
           </div>
