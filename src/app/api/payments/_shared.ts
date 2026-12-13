@@ -1,4 +1,5 @@
 import crypto from "crypto"
+import { ACCOUNT_CHANGE_HOLD_ERROR, hasPendingAccountChange } from "@/lib/account-change-hold"
 import { z } from "zod"
 import { db, type Merchant, type Transaction } from "@/lib/db"
 import { prisma } from "@/lib/prisma"
@@ -106,6 +107,7 @@ export async function createGatewayTransactionAndToken(input: PaymentInitiate, o
   const merchant = await db.getMerchantByIdLean(input.merchantId, { includeSecret: true })
   if (!merchant) return { ok: false as const, error: "Merchant not found" }
   if (merchant.status !== "approved" && merchant.status !== "active") return { ok: false as const, error: "Merchant account is not active" }
+  if (await hasPendingAccountChange(merchant.id)) return { ok: false as const, error: ACCOUNT_CHANGE_HOLD_ERROR }
 
   // The eligibility list is keyed by customer phone, which MPGS (hosted card
   // checkout, reached by email) never collects — so the gate only applies to

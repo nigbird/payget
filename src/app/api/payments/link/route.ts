@@ -1,4 +1,5 @@
 import { flattenError } from "zod"
+import { ACCOUNT_CHANGE_HOLD_ERROR } from "@/lib/account-change-hold"
 import { NextResponse } from "next/server"
 import { createGatewayTransactionAndToken, PaymentInitiateSchema } from "@/app/api/payments/_shared"
 import { requireAuthUser } from "@/lib/request-auth"
@@ -178,7 +179,7 @@ export async function POST(request: Request) {
       const status =
         result.error === "Merchant not found"
           ? 404
-          : result.error === "Merchant account is not active"
+          : result.error === "Merchant account is not active" || result.error === ACCOUNT_CHANGE_HOLD_ERROR
             ? 403
             : result.error === "Transaction ID already exists"
               ? 409

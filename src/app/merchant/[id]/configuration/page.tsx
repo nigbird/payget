@@ -10,6 +10,7 @@ import { EligibleCustomersTab } from "@/components/merchant/eligible-customers-t
 import { ItemsTab } from "@/components/merchant/items-tab"
 import { SoundDevicesTab } from "@/components/merchant/sound-devices-tab"
 import { OrdersTab } from "@/components/merchant/orders-tab"
+import { AccountChangeRequest } from "@/components/merchant/account-change-request"
 import { useAuth } from "@/lib/auth-context"
 import { QRCodeCanvas } from "qrcode.react"
 import { Switch } from "@/components/ui/switch"
@@ -770,7 +771,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                             placeholder="7000123456789"
                             className="h-11 rounded-2xl border-white/60 bg-white/50 text-[#5b371f]/80 cursor-not-allowed"
                           />
-                          <p className="text-xs text-muted-foreground">Account number is fixed after onboarding and cannot be changed.</p>
+                          <AccountChangeRequest merchantId={id} currentAccountNumber={formData.accountNumber} canRequest={canEdit} />
                         </div>
                       </div>
                     </CardContent>

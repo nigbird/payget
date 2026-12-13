@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { ACCOUNT_CHANGE_HOLD_ERROR, hasPendingAccountChange } from "@/lib/account-change-hold"
 import { db } from "@/lib/db"
 import { requireAuthUser, userHasPermission } from "@/lib/request-auth"
 import { requireCsrf } from "@/lib/request-security"
@@ -63,6 +64,10 @@ export async function POST(
       return NextResponse.json({ error: "Merchant not found" }, { status: 404 })
     }
 
+    if (await hasPendingAccountChange(merchant.id)) {
+      return NextResponse.json({ error: ACCOUNT_CHANGE_HOLD_ERROR }, { status: 403 })
+    }
+
     const isAssigned =
       user.merchantId === merchant.id ||
       (user.assignedMerchantIds && user.assignedMerchantIds.includes(merchant.id))
@@ -114,7 +119,8 @@ export async function POST(
       })
 
       return NextResponse.json({
-        error: providerResponse.message || "Provider rejected the USSD push",
+        error: providerResponse.message || "Provider rejected the USSD push",
+
       }, { status: 400 })
     }
 

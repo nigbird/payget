@@ -1,4 +1,5 @@
 import crypto from "crypto"
+import { hasPendingAccountChange } from "@/lib/account-change-hold"
 import { NextResponse } from "next/server"
 import { z } from "zod"
 import { prisma } from "@/lib/prisma"
@@ -57,6 +58,9 @@ export async function GET(
 
     if (!qrCode.merchant.qrEnabled || (qrCode.merchant.status !== 'ACTIVE' && qrCode.merchant.status !== 'APPROVED')) {
       return NextResponse.json({ error: "Payments are currently disabled for this merchant" }, { status: 403 })
+    }
+    if (await hasPendingAccountChange(qrCode.merchant.id)) {
+      return NextResponse.json({ error: "Payments to this merchant are temporarily paused. Please try again later." }, { status: 403 })
     }
 
     const items = await prisma.merchantItem.findMany({

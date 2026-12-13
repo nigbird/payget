@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { ACCOUNT_CHANGE_HOLD_ERROR, hasPendingAccountChange } from "@/lib/account-change-hold"
 import { db } from "@/lib/db"
 import { resolveEncryptedToken } from "@/app/api/payments/_shared"
 import {
@@ -194,6 +195,20 @@ export async function POST(request: Request) {
         })
         return NextResponse.json({ error: "Invalid merchant credentials: password mismatch" }, { status: 401 })
       }
+    }
+
+    // A link created before the merchant asked to change accounts must not be
+    // paid into either account until the bank decides.
+    if (await hasPendingAccountChange(merchant.id)) {
+      await writeAuditLog({
+        request,
+        userId: null,
+        action: "PROVIDER_EXECUTE",
+        entityType: "TRANSACTION",
+        entityId: txId,
+        newValue: { result: "failed", status: "FAILED", reason: "ACCOUNT_CHANGE_PENDING" },
+      })
+      return NextResponse.json({ error: ACCOUNT_CHANGE_HOLD_ERROR }, { status: 403 })
     }
 
     const providerPayload = ProviderPushPayloadSchema.parse({

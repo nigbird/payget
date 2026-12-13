@@ -80,6 +80,7 @@ import {
 import { useToast } from "@/hooks/use-toast"
 import type { Merchant } from "@/lib/db"
 import { useAuth } from "@/lib/auth-context"
+import { AccountChangeRequestsTab } from "@/components/admin/account-change-requests-tab"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense } from "react"
 
@@ -187,6 +188,8 @@ function MerchantReviewContent() {
   }
 
   const canApproveEligibility = userPermissions.includes('PAYMENT_ELIGIBILITY_APPROVE')
+  const canApproveAccountChanges = userPermissions.includes('MERCHANT_APPROVE')
+  const [pendingAccountChangeCount, setPendingAccountChangeCount] = useState(0)
   const canViewCashbackEligible = userPermissions.includes('cashback.eligible.view')
 
   type EligibilityRequestItem = {
@@ -739,10 +742,10 @@ function MerchantReviewContent() {
             Merchant Onboarding
             {renderTabCount(pendingOnboardingCount)}
           </TabsTrigger>
-          {(canRequestSubsidiary || canApproveSubsidiary) && (
-            <TabsTrigger value="subsidiary" className="gap-1.5">
-              Subsidiary Account Requests
-              {renderTabCount(pendingSubsidiaryCount)}
+          {(canRequestSubsidiary || canApproveSubsidiary || canApproveAccountChanges) && (
+            <TabsTrigger value="accounts" className="gap-1.5">
+              Account Requests
+              {renderTabCount(pendingSubsidiaryCount + pendingAccountChangeCount)}
             </TabsTrigger>
           )}
           {canApproveEligibility && (
@@ -1444,8 +1447,12 @@ function MerchantReviewContent() {
       </div>
         </TabsContent>
 
-        {(canRequestSubsidiary || canApproveSubsidiary) && (
-          <TabsContent value="subsidiary" className="stack-y-4">
+        {(canRequestSubsidiary || canApproveSubsidiary || canApproveAccountChanges) && (
+          <TabsContent value="accounts" forceMount className="stack-y-4 data-[state=inactive]:hidden">
+            {canApproveAccountChanges && (
+              <AccountChangeRequestsTab onPendingCount={setPendingAccountChangeCount} />
+            )}
+            {(canRequestSubsidiary || canApproveSubsidiary) && (
             <Card className="overflow-hidden rounded-2xl border border-black/5 bg-[#FFFDF7] shadow-xs shadow-amber-950/10">
               <CardHeader className="bg-[#FFFDF7] border-b border-black/5">
                 <div className="flex items-center gap-2">
@@ -1527,6 +1534,7 @@ function MerchantReviewContent() {
                 )}
               </CardContent>
             </Card>
+            )}
           </TabsContent>
         )}
 

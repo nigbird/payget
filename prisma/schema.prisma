@@ -46,6 +46,7 @@ model User {
   checkedMpgsReconciliationRequests    MpgsReconciliationRequest[]    @relation("MpgsReconciliationRequestChecker")
   madeRewardCampaigns                  RewardCampaign[]               @relation("RewardCampaignMaker")
   checkedRewardCampaigns               RewardCampaign[]               @relation("RewardCampaignChecker")
+  checkedMerchantAccountChanges        MerchantAccountChangeRequest[] @relation("MerchantAccountChangeChecker")
   createdAt                            DateTime                       @default(now())
   updatedAt                            DateTime                       @updatedAt
 }
@@ -170,9 +171,9 @@ model AuditLog {
 }
 
 model Merchant {
-  id                        String                     @id
+  id                        String                         @id
   name                      String
-  email                     String                     @unique
+  email                     String                         @unique
   password                  String?
   logoUrl                   String?
   jweSecret                 String
@@ -195,10 +196,10 @@ model Merchant {
   /// Yagout issues separate UAT and production endpoints rather than one host.
   yagoutPostUrl             String?
   accountNumber             String
-  dailyLimit                Float                      @default(0)
-  transactionLimit          Float                      @default(0)
-  dailyCountLimit           Float                      @default(0)
-  status                    MerchantStatus             @default(PENDING)
+  dailyLimit                Float                          @default(0)
+  transactionLimit          Float                          @default(0)
+  dailyCountLimit           Float                          @default(0)
+  status                    MerchantStatus                 @default(PENDING)
   rejectionReason           String?
   businessDescription       String?
   websiteUrl                String?
@@ -211,13 +212,13 @@ model Merchant {
   businessType              String
   riskFactors               String[]
   createdBy                 String?
-  creator                   User?                      @relation("MerchantCreator", fields: [createdBy], references: [id])
+  creator                   User?                          @relation("MerchantCreator", fields: [createdBy], references: [id])
   limitsSetBy               String?
-  limitsSetter              User?                      @relation("MerchantLimitsSetter", fields: [limitsSetBy], references: [id])
+  limitsSetter              User?                          @relation("MerchantLimitsSetter", fields: [limitsSetBy], references: [id])
   approvedBy                String?
-  approver                  User?                      @relation("MerchantApprover", fields: [approvedBy], references: [id])
-  createdAt                 DateTime                   @default(now())
-  passwordResetToken        String?                    @unique
+  approver                  User?                          @relation("MerchantApprover", fields: [approvedBy], references: [id])
+  createdAt                 DateTime                       @default(now())
+  passwordResetToken        String?                        @unique
   passwordResetExpires      DateTime?
   updateComments            Json? // Field-level comments for corrections
   updateTokens              MerchantUpdateToken[]
@@ -226,19 +227,19 @@ model Merchant {
   teamMembers               MerchantTeamMember[]
   users                     User[]
   nonces                    RequestNonce[]
-  qrEnabled                 Boolean                    @default(false)
+  qrEnabled                 Boolean                        @default(false)
   qrLogoUrl                 String?
   /// Order settings (merchant portal → Configuration → Orders). Off by default:
   /// only merchants who take table orders (restaurants, cafés) need them.
   /// Ask QR customers for their table number; it is stored on the order's
   /// OrderPrintInfo so it lands on the printed ticket.
-  orderQrTableEnabled       Boolean                    @default(false)
+  orderQrTableEnabled       Boolean                        @default(false)
   /// Show the Print Order button on the dashboard.
-  orderPrintEnabled         Boolean                    @default(true)
+  orderPrintEnabled         Boolean                        @default(true)
   /// Show paid QR payments in a "New orders" panel, flagged as new for
   /// orderNewBadgeMinutes after payment.
-  orderNewBadgeEnabled      Boolean                    @default(false)
-  orderNewBadgeMinutes      Int                        @default(30)
+  orderNewBadgeEnabled      Boolean                        @default(false)
+  orderNewBadgeMinutes      Int                            @default(30)
   qrCodes                   MerchantQrCode[]
   cashbackConfig            MerchantCashbackConfig?
   cashbackTransactions      CashbackTransaction[]
@@ -250,6 +251,7 @@ model Merchant {
   itemMainCategories        MerchantItemMainCategory[]
   items                     MerchantItem[]
   soundDevices              SoundDevice[]
+  accountChangeRequests     MerchantAccountChangeRequest[]
 }
 
 enum CashbackMode {
@@ -990,5 +992,39 @@ model RewardPayout {
 
   @@unique([campaignId, paymentTransactionId, beneficiary])
   @@index([campaignId, createdAt])
+  @@index([status])
+}
+
+enum MerchantAccountChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// A merchant's request to change the settlement account customer payments
+/// are credited to. The merchant's account admin requests it; bank staff with
+/// MERCHANT_APPROVE approve or reject it. Merchant.accountNumber changes only
+/// on approval.
+model MerchantAccountChangeRequest {
+  id                     String                      @id @default(cuid())
+  merchantId             String
+  merchant               Merchant                    @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  previousAccountNumber  String
+  requestedAccountNumber String
+  reason                 String?
+  status                 MerchantAccountChangeStatus @default(PENDING)
+  /// Merchant portal session that asked: the merchant's own user id, or the
+  /// team member id for an account-admin OTP session.
+  requestedById          String
+  requestedByName        String?
+  checkerId              String?
+  checker                User?                       @relation("MerchantAccountChangeChecker", fields: [checkerId], references: [id])
+  checkedAt              DateTime?
+  comments               String?
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
+
+  @@index([merchantId, status])
   @@index([status])
 }
