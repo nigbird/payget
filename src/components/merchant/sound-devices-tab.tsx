@@ -143,9 +143,8 @@ export function SoundDevicesTab({ merchantId, canManage }: Props) {
         </CardHeader>
         <CardContent className="stack-y-4 text-sm text-[#754319]/80">
           <p>
-            A sound device is a phone, tablet or PC at your counter that announces every payment you receive, including
-            payments customers make from other banks and wallets. Add a device, open its pairing link on it, and leave
-            the page open with the volume up.
+            Announces every payment out loud on a phone or PC at your counter. Add a device, open its link, keep the
+            volume up.
           </p>
           {canManage && (
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">

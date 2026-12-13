@@ -620,30 +620,24 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                         <Loader2 className="h-5 w-5 animate-spin text-[#754319]" />
                       </div>
                     ) : (
-                      <div className="grid gap-5">
+                      <div className="grid gap-3">
                         <LimitRow
                           label="Daily amount limit"
-                          hint="Total value of payments you can receive per day."
                           used={limitsUsage.todayAmount}
                           limit={limitsUsage.dailyLimit}
                           format={(n) => `ETB ${n.toLocaleString()}`}
                         />
                         <LimitRow
                           label="Daily payment count limit"
-                          hint="Number of payments you can receive per day."
                           used={limitsUsage.todayCount}
                           limit={limitsUsage.dailyCountLimit}
                           format={(n) => n.toLocaleString()}
                         />
                         <LimitRow
                           label="Maximum per payment"
-                          hint="Largest single payment you can receive."
                           limit={limitsUsage.transactionLimit}
                           format={(n) => `ETB ${n.toLocaleString()}`}
                         />
-                        <p className="text-xs text-[#754319]/70">
-                          Set by the bank. Usage counts today&apos;s successful payments and resets at midnight.
-                        </p>
                       </div>
                     )}
                   </CardContent>
@@ -1013,13 +1007,11 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
 /** One limit on the Transaction Limits card, with today's usage when it applies. */
 function LimitRow({
   label,
-  hint,
   used,
   limit,
   format,
 }: {
   label: string
-  hint: string
   used?: number
   limit: number
   format: (n: number) => string
@@ -1028,23 +1020,20 @@ function LimitRow({
   const blocked = limit <= 0
   const percent = used !== undefined && limit > 0 ? Math.min(100, (used / limit) * 100) : 0
   return (
-    <div className="stack-y-2">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <Label className="text-sm font-medium text-[#5b371f]">{label}</Label>
-          <p className="text-xs text-[#754319]/70">{hint}</p>
-        </div>
+    <div className="stack-y-1.5">
+      <div className="flex items-center justify-between gap-4">
+        <Label className="text-sm font-medium text-[#5b371f]">{label}</Label>
         <span className={`shrink-0 text-right text-sm font-bold ${blocked ? "text-rose-600" : "text-[#5b371f]"}`}>
           {blocked ? "Not set — payments blocked" : used !== undefined ? `${format(used)} of ${format(limit)}` : format(limit)}
         </span>
       </div>
       {used !== undefined && !blocked && (
-        <>
-          <Progress value={percent} className="h-2 bg-white/60" />
-          <p className="text-right text-[11px] text-[#754319]/70">
-            {used >= limit ? "Limit reached for today" : `${format(limit - used)} left today`}
-          </p>
-        </>
+        <div className="flex items-center gap-3">
+          <Progress value={percent} className="h-1.5 flex-1 bg-white/60" />
+          <span className="shrink-0 text-[11px] text-[#754319]/70">
+            {used >= limit ? "Limit reached" : `${format(limit - used)} left`}
+          </span>
+        </div>
       )}
     </div>
   )
