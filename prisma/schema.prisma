@@ -44,6 +44,8 @@ model User {
   checkedPaymentReconciliationRequests PaymentReconciliationRequest[] @relation("PaymentReconciliationRequestChecker")
   madeMpgsReconciliationRequests       MpgsReconciliationRequest[]    @relation("MpgsReconciliationRequestMaker")
   checkedMpgsReconciliationRequests    MpgsReconciliationRequest[]    @relation("MpgsReconciliationRequestChecker")
+  madeRewardCampaigns                  RewardCampaign[]               @relation("RewardCampaignMaker")
+  checkedRewardCampaigns               RewardCampaign[]               @relation("RewardCampaignChecker")
   createdAt                            DateTime                       @default(now())
   updatedAt                            DateTime                       @updatedAt
 }
@@ -616,17 +618,19 @@ model MerchantDocument {
 }
 
 model MerchantTeamMember {
-  id         String           @id @default(cuid())
-  merchantId String
-  merchant   Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
-  name       String
-  email      String
-  phone      String?
-  otp        String?
-  otpExpires DateTime?
-  role       TeamRole         @default(PAYMENT_INITIATOR)
-  status     TeamMemberStatus @default(ACTIVE)
-  createdAt  DateTime         @default(now())
+  id            String           @id @default(cuid())
+  merchantId    String
+  merchant      Merchant         @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name          String
+  email         String
+  phone         String?
+  otp           String?
+  otpExpires    DateTime?
+  role          TeamRole         @default(PAYMENT_INITIATOR)
+  status        TeamMemberStatus @default(ACTIVE)
+  /// Bank account that receives this salesperson's reward-campaign payouts.
+  accountNumber String?
+  createdAt     DateTime         @default(now())
 
   activeSessions ActiveSession[]
   refreshTokens  RefreshToken[]
@@ -647,45 +651,45 @@ enum TeamMemberStatus {
 }
 
 model Transaction {
-  id                     String                         @id
-  merchantId             String
-  merchant               Merchant                       @relation(fields: [merchantId], references: [id])
-  amount                 Float
-  status                 TransactionStatus              @default(INITIATED)
-  callbackUrl            String
-  description            String
-  timestamp              DateTime                       @default(now())
-  payerPhone             String?
-  payerAccount           String?
-  transactionReference   String                         @unique
-  serviceDescription     String
-  transactionTimestamp   DateTime                       @default(now())
-  userCredentials        Json
-  paymentMethod          PaymentMethod                  @default(BANK)
+  id                         String                         @id
+  merchantId                 String
+  merchant                   Merchant                       @relation(fields: [merchantId], references: [id])
+  amount                     Float
+  status                     TransactionStatus              @default(INITIATED)
+  callbackUrl                String
+  description                String
+  timestamp                  DateTime                       @default(now())
+  payerPhone                 String?
+  payerAccount               String?
+  transactionReference       String                         @unique
+  serviceDescription         String
+  transactionTimestamp       DateTime                       @default(now())
+  userCredentials            Json
+  paymentMethod              PaymentMethod                  @default(BANK)
   /// Core-banking FT / receipt number for this payment. Promoted out of the
   /// userCredentials blob so it can be searched and so one receipt can never
   /// settle two transactions. Populated by the provider callback, the status
   /// poll, or manual FT reconciliation.
-  cbsreference           String?                        @unique
+  cbsreference               String?                        @unique
   /// Raw provider outcome for this payment, promoted out of the userCredentials
   /// blob for the same reason as cbsreference: operators reconciling a payment
   /// need to see *why* the provider reported what it did, and support needs to
   /// be able to filter and report on it. Written by the provider callback.
-  providerStatusCode     String?
-  providerStatusDesc     String?
+  providerStatusCode         String?
+  providerStatusDesc         String?
   /// INTERNAL: initiated by this system (push, link, QR checkout, MPGS, Yagout).
   /// EXTERNAL: a credit to the merchant's account that core banking reported to
   /// /api/inbound/credit — e.g. a customer scanning a non-Nibtera QR or paying
   /// from another bank. External rows have no provider session or callback.
-  origin                 TransactionOrigin              @default(INTERNAL)
+  origin                     TransactionOrigin              @default(INTERNAL)
   /// Core banking's reference for an EXTERNAL credit. Kept apart from
   /// cbsreference so an inbound credit notice can never collide with the
   /// receipt an internal payment settles against.
-  externalReference      String?                        @unique
-  reconciliationRequests PaymentReconciliationRequest[]
+  externalReference          String?                        @unique
+  reconciliationRequests     PaymentReconciliationRequest[]
   mpgsReconciliationRequests MpgsReconciliationRequest[]
-  items                  TransactionItem[]
-  printInfo              OrderPrintInfo?
+  items                      TransactionItem[]
+  printInfo                  OrderPrintInfo?
 
   @@index([merchantId, status, timestamp])
 }
@@ -790,14 +794,21 @@ enum TransactionStatus {
 }
 
 model SystemConfig {
-  id                  String   @id @default("1")
-  maxFileSizeMB       Int      @default(5)
-  allowedFileTypes    String[]
-  districts           Json     @default("[]")
-  branches            Json     @default("[]")
-  categories          Json     @default("[]")
-  businessTypes       Json     @default("[]")
-  resetTimeoutSeconds Int      @default(300)
+  id                              String    @id @default("1")
+  maxFileSizeMB                   Int       @default(5)
+  allowedFileTypes                String[]
+  districts                       Json      @default("[]")
+  branches                        Json      @default("[]")
+  categories                      Json      @default("[]")
+  businessTypes                   Json      @default("[]")
+  resetTimeoutSeconds             Int       @default(300)
+  /// Bank account that funds reward-campaign payouts to merchants and salespeople.
+  rewardFundingAccount            String?
+  /// A requested change to rewardFundingAccount, waiting for a checker.
+  /// Payouts keep using rewardFundingAccount until it is approved.
+  rewardFundingAccountPending     String?
+  rewardFundingAccountRequestedBy String?
+  rewardFundingAccountRequestedAt DateTime?
 }
 
 model IpLockout {
@@ -882,19 +893,98 @@ model MerchantCallbackQueue {
 /// the speaker has to stay live all day. The token can do nothing except
 /// receive this merchant's payment events.
 model SoundDevice {
-  id          String    @id @default(cuid())
-  merchantId  String
-  merchant    Merchant  @relation(fields: [merchantId], references: [id], onDelete: Cascade)
-  name        String
+  id               String    @id @default(cuid())
+  merchantId       String
+  merchant         Merchant  @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name             String
   /// SHA-256 of the device token; the raw token is shown once at pairing.
-  tokenHash   String    @unique
-  createdById String?
-  createdAt   DateTime  @default(now())
-  lastSeenAt  DateTime?
-  revokedAt   DateTime?
+  tokenHash        String    @unique
+  createdById      String?
+  createdAt        DateTime  @default(now())
+  lastSeenAt       DateTime?
+  revokedAt        DateTime?
   /// Web Push subscription (PushSubscription.toJSON()) of the browser paired
   /// as this device, so it is notified of payments while asleep. See lib/sound-device-push.
   pushSubscription Json?
 
   @@index([merchantId])
+}
+
+enum RewardCampaignStatus {
+  PENDING_APPROVAL
+  ACTIVE
+  REJECTED
+  STOPPED
+}
+
+enum RewardBeneficiary {
+  MERCHANT
+  SALES
+}
+
+enum RewardPayoutStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+/// A bank-funded campaign that pays merchants and/or the salesperson who took
+/// the payment a percentage of each eligible successful transaction. Every
+/// start (and restart after a stop) needs a checker's approval; stopping is
+/// immediate. Only payments made after the approval (checkedAt) and inside
+/// the optional startsAt/endsAt window earn a reward.
+model RewardCampaign {
+  id                      String               @id @default(cuid())
+  name                    String
+  description             String?
+  merchantPercent         Float                @default(0)
+  salesPercent            Float                @default(0)
+  minTransactionAmount    Float?
+  maxRewardPerTransaction Float?
+  allMerchants            Boolean              @default(true)
+  merchantIds             String[]
+  startsAt                DateTime?
+  endsAt                  DateTime?
+  status                  RewardCampaignStatus @default(PENDING_APPROVAL)
+  makerId                 String
+  maker                   User                 @relation("RewardCampaignMaker", fields: [makerId], references: [id])
+  checkerId               String?
+  checker                 User?                @relation("RewardCampaignChecker", fields: [checkerId], references: [id])
+  checkedAt               DateTime?
+  rejectionReason         String?
+  stoppedAt               DateTime?
+  stopReason              String?
+  payouts                 RewardPayout[]
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
+
+  @@index([status])
+}
+
+/// One reward transfer: one per payment per beneficiary per campaign.
+model RewardPayout {
+  id                   String             @id @default(cuid())
+  campaignId           String
+  campaign             RewardCampaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  paymentTransactionId String
+  transactionReference String
+  merchantId           String
+  beneficiary          RewardBeneficiary
+  teamMemberId         String?
+  beneficiaryName      String?
+  creditAccount        String?
+  paymentAmount        Float
+  percent              Float
+  rewardAmount         Float
+  status               RewardPayoutStatus @default(PROCESSING)
+  failureReason        String?
+  providerRef          String?
+  processedAt          DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  @@unique([campaignId, paymentTransactionId, beneficiary])
+  @@index([campaignId, createdAt])
+  @@index([status])
 }

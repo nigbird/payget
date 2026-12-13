@@ -226,6 +226,8 @@ export async function proxy(req: NextRequest) {
       return res
     }
 
+    const REWARD_PERMISSIONS = ["reward.campaign.view", "reward.campaign.manage", "reward.campaign.approve"]
+
     const getAdminLandingPath = () => {
       if (canOpenDashboard(userPermissions)) return "/admin"
       if (userPermissions.includes("MERCHANT_REGISTER")) return "/admin/onboarding"
@@ -240,6 +242,7 @@ export async function proxy(req: NextRequest) {
         userPermissions.includes("cashback.reconciliation.view") ||
         userPermissions.includes("cashback.reconciliation.manage")
       ) return "/admin/reconciliation"
+      if (REWARD_PERMISSIONS.some((p) => userPermissions.includes(p))) return "/admin/reward-campaigns"
       return null
     }
 
@@ -285,6 +288,14 @@ export async function proxy(req: NextRequest) {
         ["/admin/audit-logs", "AUDIT_LOG_VIEW"],
         ["/admin/merchants", "qr.generation.manage"],
       ]
+
+      if (
+        pathname.startsWith("/admin/reward-campaigns") &&
+        !REWARD_PERMISSIONS.some((p) => userPermissions.includes(p))
+      ) {
+        const landing = getAdminLandingPath()
+        return redirect(landing ?? "/admin")
+      }
 
       for (const [prefix, perm] of permissionChecks) {
         if (pathname.startsWith(prefix) && !userPermissions.includes(perm)) {

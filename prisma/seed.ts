@@ -68,6 +68,9 @@ async function main() {
     { name: 'mpgs.reconciliation.manage', category: 'TRANSACTION', description: 'Approve or reject card reconciliation requests (checker)' },
     { name: 'mpgs.reconciliation.export', category: 'TRANSACTION', description: 'Export card (MPGS) reconciliation reports' },
     { name: 'qr.generation.manage', category: 'MERCHANT', description: 'Manage QR code generation and merchant configuration' },
+    { name: 'reward.campaign.view', category: 'REWARD', description: 'View reward campaigns and their payouts' },
+    { name: 'reward.campaign.manage', category: 'REWARD', description: 'Create, edit, stop and restart reward campaigns, and retry failed payouts (maker)' },
+    { name: 'reward.campaign.approve', category: 'REWARD', description: 'Approve or reject reward campaigns before they start (checker)' },
   ]
 
   const permissions = []
@@ -85,7 +88,7 @@ async function main() {
     {
       name: 'Super Admin',
       description: 'Full system access',
-      perms: ['DASHBOARD_VIEW', 'dashboard.business.view', 'dashboard.technical.view', 'CONFIGURATION_MANAGE', 'MERCHANT_REGISTER', 'MERCHANT_APPROVE', 'SUBSIDIARY_ACCOUNT_REQUEST', 'SUBSIDIARY_ACCOUNT_APPROVE', 'PAYMENT_ELIGIBILITY_APPROVE', 'USER_CREATE', 'ROLE_CREATE', 'ROLE_EDIT', 'ROLE_DELETE', 'TRANSACTION_LIMIT_SET', 'TRANSACTION_LIMIT_OVERRIDE', 'AUDIT_LOG_VIEW', 'cashback.reconciliation.view', 'cashback.reconciliation.retry', 'cashback.reconciliation.export', 'cashback.reconciliation.manual_review', 'cashback.reconciliation.manage', 'cashback.eligible.view', 'payment.reconciliation.view', 'payment.reconciliation.request', 'payment.reconciliation.manage', 'payment.reconciliation.export', 'mpgs.reconciliation.view', 'mpgs.reconciliation.request', 'mpgs.reconciliation.manage', 'mpgs.reconciliation.export', 'qr.generation.manage']
+      perms: ['DASHBOARD_VIEW', 'dashboard.business.view', 'dashboard.technical.view', 'CONFIGURATION_MANAGE', 'MERCHANT_REGISTER', 'MERCHANT_APPROVE', 'SUBSIDIARY_ACCOUNT_REQUEST', 'SUBSIDIARY_ACCOUNT_APPROVE', 'PAYMENT_ELIGIBILITY_APPROVE', 'USER_CREATE', 'ROLE_CREATE', 'ROLE_EDIT', 'ROLE_DELETE', 'TRANSACTION_LIMIT_SET', 'TRANSACTION_LIMIT_OVERRIDE', 'AUDIT_LOG_VIEW', 'cashback.reconciliation.view', 'cashback.reconciliation.retry', 'cashback.reconciliation.export', 'cashback.reconciliation.manual_review', 'cashback.reconciliation.manage', 'cashback.eligible.view', 'payment.reconciliation.view', 'payment.reconciliation.request', 'payment.reconciliation.manage', 'payment.reconciliation.export', 'mpgs.reconciliation.view', 'mpgs.reconciliation.request', 'mpgs.reconciliation.manage', 'mpgs.reconciliation.export', 'qr.generation.manage', 'reward.campaign.view', 'reward.campaign.manage', 'reward.campaign.approve']
     },
 
     {

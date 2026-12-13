@@ -333,6 +333,8 @@ export interface MerchantTeamMember {
   otpExpires?: string | null;
   role: MerchantTeamRole;
   status: MerchantTeamMemberStatus;
+  /** Bank account that receives this member's reward-campaign payouts. */
+  accountNumber?: string | null;
   createdAt: string;
   /** When team member email matches a User on this merchant, that user's id (for transaction initiator matching). */
   linkedUserId?: string | null;

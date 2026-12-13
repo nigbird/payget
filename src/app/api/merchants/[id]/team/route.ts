@@ -4,11 +4,12 @@ import { prisma } from '@/lib/prisma'
 import { requireAuthUser, canAccessMerchant, isMerchantAccountAdmin } from '@/lib/request-auth'
 import { writeAuditLog } from '@/lib/audit-log'
 import { requireCsrf } from '@/lib/request-security';
+import { validateAccountNumber } from '@/lib/account-number'
 
 const TEAM_ROLES = new Set(['account_admin', 'sales_admin', 'payment_initiator'])
 const TEAM_STATUSES = new Set(['active', 'deactivated'])
 
-type TeamMemberInput = { name?: string; email?: string; phone?: string | null; role?: string; status?: string }
+type TeamMemberInput = { name?: string; email?: string; phone?: string | null; role?: string; status?: string; accountNumber?: string | null }
 
 /**
  * The only member fields a caller may set. Everything else on the row (merchantId,
@@ -28,6 +29,17 @@ function pickTeamMemberInput(body: any): { data: TeamMemberInput; error?: string
   if (body?.phone !== undefined && body.phone !== null && body.phone !== '') {
     if (typeof body.phone !== 'string') return { data, error: 'Invalid phone' }
     data.phone = body.phone.trim()
+  }
+  // Receives reward-campaign payouts. Empty clears it.
+  if (body?.accountNumber !== undefined) {
+    if (body.accountNumber === null || body.accountNumber === '') {
+      data.accountNumber = null
+    } else {
+      if (typeof body.accountNumber !== 'string') return { data, error: 'Invalid account number' }
+      const check = validateAccountNumber(body.accountNumber)
+      if (!check.valid) return { data, error: check.error ?? 'Invalid account number' }
+      data.accountNumber = body.accountNumber.trim()
+    }
   }
   if (body?.role !== undefined) {
     const role = String(body.role).toLowerCase()

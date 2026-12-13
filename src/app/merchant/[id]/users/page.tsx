@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { isValidName, isValidEmail, isValidPhoneNumber } from "@/lib/utils"
+import { getAccountNumberValidationError, sanitizeAccountNumberInput } from "@/lib/account-number"
 import {
   Dialog,
   DialogContent,
@@ -88,6 +89,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
     name: "",
     email: "",
     phone: "",
+    accountNumber: "",
     role: "payment_initiator" as MerchantTeamRole,
   })
 
@@ -148,6 +150,11 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
       if (phoneError) errors.phone = phoneError
     }
 
+    if (memberForm.accountNumber.trim()) {
+      const accountError = getAccountNumberValidationError(memberForm.accountNumber)
+      if (accountError) errors.accountNumber = accountError
+    }
+
     setFormErrors(errors)
     return Object.keys(errors).length === 0
   }
@@ -190,6 +197,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
         name: memberForm.name,
         email: memberForm.email,
         phone: memberForm.phone || undefined,
+        accountNumber: memberForm.accountNumber.trim() || undefined,
         role: memberForm.role,
         status: "active",
       }
@@ -236,6 +244,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
           name: memberForm.name,
           email: memberForm.email,
           phone: memberForm.phone || undefined,
+          accountNumber: memberForm.accountNumber.trim() || null,
           role: memberForm.role,
         })
       })
@@ -296,6 +305,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
       name: member.name,
       email: member.email,
       phone: member.phone || "",
+      accountNumber: member.accountNumber || "",
       role: member.role,
     })
     setIsEditModalOpen(true)
@@ -526,7 +536,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
         onOpenChange={(open) => {
           setIsAddModalOpen(open)
           if (!open) {
-            setMemberForm({ name: "", email: "", phone: "", role: "payment_initiator" })
+            setMemberForm({ name: "", email: "", phone: "", accountNumber: "", role: "payment_initiator" })
             setFormErrors({})
           } else {
             setFormErrors({})
@@ -589,6 +599,23 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
               )}
             </div>
             <div className="stack-y-1.5">
+              <Label htmlFor="accountNumber" className="text-xs font-medium text-slate-500">Account Number (optional)</Label>
+              <Input
+                id="accountNumber"
+                inputMode="numeric"
+                placeholder="7000XXXXXXXXX"
+                className={`h-11 rounded-xl border-slate-200 bg-white shadow-xs focus-visible:ring-slate-200 focus-visible:border-slate-300 ${formErrors.accountNumber ? 'border-red-500' : ''}`}
+                maxLength={13}
+                value={memberForm.accountNumber}
+                onChange={(e) => setMemberForm({ ...memberForm, accountNumber: sanitizeAccountNumberInput(e.target.value) })}
+              />
+              {formErrors.accountNumber ? (
+                <p className="text-[10px] text-red-500 font-medium">{formErrors.accountNumber}</p>
+              ) : (
+                <p className="text-[10px] text-slate-400">Receives campaign rewards for sales this member makes.</p>
+              )}
+            </div>
+            <div className="stack-y-1.5">
               <Label htmlFor="role" className="text-xs font-medium text-slate-500">Role</Label>
               <Select
                 value={memberForm.role}
@@ -631,7 +658,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
           setIsEditModalOpen(open)
           if (!open) {
             setSelectedMember(null)
-            setMemberForm({ name: "", email: "", phone: "", role: "payment_initiator" })
+            setMemberForm({ name: "", email: "", phone: "", accountNumber: "", role: "payment_initiator" })
             setFormErrors({})
           } else {
             setFormErrors({})
@@ -691,6 +718,23 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
               />
               {formErrors.phone && (
                 <p className="text-[10px] text-red-500 font-medium">{formErrors.phone}</p>
+              )}
+            </div>
+            <div className="stack-y-1.5">
+              <Label htmlFor="edit-accountNumber" className="text-xs font-medium text-slate-500">Account Number (optional)</Label>
+              <Input
+                id="edit-accountNumber"
+                inputMode="numeric"
+                placeholder="7000XXXXXXXXX"
+                className={`h-11 rounded-xl border-slate-200 bg-white shadow-xs focus-visible:ring-slate-200 focus-visible:border-slate-300 ${formErrors.accountNumber ? 'border-red-500' : ''}`}
+                maxLength={13}
+                value={memberForm.accountNumber}
+                onChange={(e) => setMemberForm({ ...memberForm, accountNumber: sanitizeAccountNumberInput(e.target.value) })}
+              />
+              {formErrors.accountNumber ? (
+                <p className="text-[10px] text-red-500 font-medium">{formErrors.accountNumber}</p>
+              ) : (
+                <p className="text-[10px] text-slate-400">Receives campaign rewards for sales this member makes.</p>
               )}
             </div>
             <div className="stack-y-1.5">

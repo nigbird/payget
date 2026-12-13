@@ -387,6 +387,10 @@ export async function POST(request: Request) {
       void processCashbackForSettlement(tx.id).catch((cashbackErr) => {
         console.error("[cashback] Settlement processing failed:", cashbackErr);
       });
+      const { processRewardsForSettlement } = await import("@/lib/rewards/processor");
+      void processRewardsForSettlement(tx.id).catch((rewardErr) => {
+        console.error("[rewards] Settlement processing failed:", rewardErr);
+      });
     }
     
     const merchant = await db.getMerchantByIdLean(tx.merchantId);

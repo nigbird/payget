@@ -36,6 +36,9 @@ const permissionsData = [
   { name: 'mpgs.reconciliation.manage', category: 'TRANSACTION', description: 'Approve or reject card reconciliation requests (checker)' },
   { name: 'mpgs.reconciliation.export', category: 'TRANSACTION', description: 'Export card (MPGS) reconciliation reports' },
   { name: 'qr.generation.manage', category: 'MERCHANT', description: 'Manage QR code generation and merchant configuration' },
+  { name: 'reward.campaign.view', category: 'REWARD', description: 'View reward campaigns and their payouts' },
+  { name: 'reward.campaign.manage', category: 'REWARD', description: 'Create, edit, stop and restart reward campaigns, and retry failed payouts (maker)' },
+  { name: 'reward.campaign.approve', category: 'REWARD', description: 'Approve or reject reward campaigns before they start (checker)' },
 ]
 
 const roles = [

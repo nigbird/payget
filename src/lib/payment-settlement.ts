@@ -95,8 +95,8 @@ export async function settleTransaction(options: {
 /**
  * Downstream effects of a payment becoming successful.
  *
- * Cashback runs for every settlement source, so a payment recovered by manual
- * FT reconciliation still pays the customer the cashback they earned.
+ * Cashback and reward-campaign payouts run for every settlement source, so a
+ * payment recovered by manual FT reconciliation still pays what it earned.
  *
  * Merchant notification is not wired in yet — when it is, call
  * deliverMerchantCallback here and every settlement path picks it up at once.
@@ -110,6 +110,14 @@ export async function runPostSettlementEffects(transactionId: string, source: Se
   void processCashbackForSettlement(transactionId).catch((err) => {
     console.error(
       `[settlement] Cashback processing failed for tx ${transactionId} (source: ${source}):`,
+      err
+    )
+  })
+
+  const { processRewardsForSettlement } = await import("@/lib/rewards/processor")
+  void processRewardsForSettlement(transactionId).catch((err) => {
+    console.error(
+      `[settlement] Reward campaign processing failed for tx ${transactionId} (source: ${source}):`,
       err
     )
   })

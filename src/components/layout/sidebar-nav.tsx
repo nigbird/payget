@@ -16,6 +16,7 @@ import {
   FileText,
   RefreshCw,
   ReceiptText,
+  Gift,
   type LucideIcon,
 } from "lucide-react"
 import { 
@@ -40,6 +41,7 @@ const mainMenuItems = [
   // Payments, cashback, and card (MPGS) share one console; any view permission opens it.
   { name: "Reconciliation", href: "/admin/reconciliation", icon: ReceiptText, anyPermission: ["payment.reconciliation.view", "cashback.reconciliation.view", "mpgs.reconciliation.view"] },
   { name: "Merchant Configuration", href: "/admin/merchants", icon: Settings, permission: "qr.generation.manage" },
+  { name: "Reward Campaigns", href: "/admin/reward-campaigns", icon: Gift, anyPermission: ["reward.campaign.view", "reward.campaign.manage", "reward.campaign.approve"] },
 ]
 
 const adminMenuItems = [
