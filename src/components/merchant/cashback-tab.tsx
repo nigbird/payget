@@ -480,9 +480,21 @@ export function CashbackTab({ merchantId }: Props) {
     setIsCustomerModalOpen(true)
   }
 
+  const startAddCustomer = () => {
+    setEditingCustomer(null)
+    setCustomerFieldErrors({})
+    setCustomerForm({
+      phone: "",
+      accountNumber: "",
+      // Default to the group being viewed, else the first one.
+      categoryId:
+        customerFilterCategoryId !== "all" ? customerFilterCategoryId : config?.categories[0]?.id ?? "",
+    })
+    setIsCustomerModalOpen(true)
+  }
+
+  // Edits when a customer was picked from the list, adds otherwise.
   const saveCustomer = async () => {
-    if (!editingCustomer) return
-    
     const errors: Record<string, string> = {}
     if (!customerForm.phone.trim()) {
       errors.phone = "Phone number is required."
@@ -508,24 +520,30 @@ export function CashbackTab({ merchantId }: Props) {
     }
 
     try {
-      const res = await fetch(`/api/merchants/${merchantId}/cashback/eligible/${editingCustomer.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          phone: customerForm.phone.trim(),
-          accountNumber: customerForm.accountNumber.trim() || null,
-          categoryId: customerForm.categoryId,
-        }),
-      })
+      const res = await fetch(
+        editingCustomer
+          ? `/api/merchants/${merchantId}/cashback/eligible/${editingCustomer.id}`
+          : `/api/merchants/${merchantId}/cashback/eligible`,
+        {
+          method: editingCustomer ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            phone: customerForm.phone.trim(),
+            accountNumber: customerForm.accountNumber.trim() || null,
+            categoryId: customerForm.categoryId,
+          }),
+        }
+      )
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        throw new Error(data.error || "Failed to update customer")
+        throw new Error(data.error || (editingCustomer ? "Failed to update customer" : "Failed to add customer"))
       }
+      const wasEditing = !!editingCustomer
       setIsCustomerModalOpen(false)
       setEditingCustomer(null)
       await loadInitialData()
       await loadTransactions()
-      toast({ title: "Customer updated" })
+      toast({ title: wasEditing ? "Customer updated" : "Customer added" })
     } catch (e: unknown) {
       toast({
         variant: "destructive",
@@ -809,9 +827,13 @@ export function CashbackTab({ merchantId }: Props) {
       >
         <DialogContent className="sm:max-w-[400px] rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="text-[#5b371f]">Edit Eligible Customer</DialogTitle>
+            <DialogTitle className="text-[#5b371f]">
+              {editingCustomer ? "Edit Eligible Customer" : "Add Eligible Customer"}
+            </DialogTitle>
             <DialogDescription>
-              Update customer details or change their cashback group.
+              {editingCustomer
+                ? "Update customer details or change their cashback group."
+                : "Add one customer to a cashback group."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
@@ -855,7 +877,7 @@ export function CashbackTab({ merchantId }: Props) {
           </div>
           <DialogFooter>
             <Button onClick={saveCustomer} className={`w-full ${THEME_BTN_MD}`}>
-              Save Changes
+              {editingCustomer ? "Save Changes" : "Add Customer"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1148,6 +1170,18 @@ export function CashbackTab({ merchantId }: Props) {
                         Clear {customerFilterCategoryId === "all" ? "all" : "group"}
                       </Button>
                     )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="rounded-xl h-9 border-amber-200 text-amber-800 hover:bg-amber-50"
+                      onClick={startAddCustomer}
+                      disabled={!config?.categories.length}
+                      title={config?.categories.length ? undefined : "Create a cashback group first"}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1.5" />
+                      Add customer
+                    </Button>
                   <Dialog open={isImportModalOpen} onOpenChange={setIsImportModalOpen}>
                     <DialogTrigger asChild>
                       <Button className={THEME_BTN_SM}>
