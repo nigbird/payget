@@ -45,7 +45,7 @@ const STEP_TITLES: Record<Exclude<Step, "review">, string> = {
 }
 
 const GOLD_BUTTON =
-  "bg-[linear-gradient(135deg,#f4db9f_0%,#f8b513_50%,#b4760f_100%)] text-[#2b1709] shadow-lg shadow-amber-900/25"
+  "bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-lg shadow-amber-900/25"
 
 function formatEtb(value: number) {
   return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -478,9 +478,9 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                 </p>
               </div>
 
-              <div className="bg-[#fbf6ec] rounded-2xl px-4 py-3.5 border border-amber-100 flex items-center justify-between">
-                <span className="text-sm text-slate-600 truncate">Paying {merchant?.name}</span>
-                <span className="font-black text-slate-800 text-sm shrink-0 ml-2">ETB {formatEtb(payAmount)}</span>
+              <div className="bg-[#fbf6ec] rounded-2xl px-4 py-3.5 border border-amber-100 flex items-center justify-between gap-3">
+                <span className="min-w-0 text-left text-sm text-slate-600 wrap-break-word">Paying {merchant?.name}</span>
+                <span className="font-black text-slate-800 text-sm shrink-0">ETB {formatEtb(payAmount)}</span>
               </div>
 
               <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#b4760f] bg-amber-50 border border-amber-100 px-5 py-2.5 rounded-full w-fit mx-auto">
@@ -619,7 +619,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                       )}
                     </div>
                   </div>
-                  <h2 className="mt-4 text-xl font-black text-slate-900">{merchant.name}</h2>
+                  <h2 className="mt-4 text-xl font-black text-slate-900 wrap-break-word line-clamp-3">{merchant.name}</h2>
                   <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
                     <BadgeCheck className="w-3.5 h-3.5" /> Verified merchant
                   </div>
@@ -640,11 +640,11 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                   )}
 
                   {tableFromLink && tableNo && (
-                    <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#2b1709] px-4 py-3 text-white">
-                      <span className="flex items-center gap-2 text-sm text-amber-100/80">
+                    <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-[#2b1709] px-4 py-3 text-white">
+                      <span className="flex shrink-0 items-center gap-2 text-sm text-amber-100/80">
                         <UtensilsCrossed className="w-4 h-4" /> Table
                       </span>
-                      <span className="text-lg font-black">{tableNo}</span>
+                      <span className="min-w-0 text-right text-lg font-black wrap-break-word">{tableNo}</span>
                     </div>
                   )}
                 </div>
@@ -709,16 +709,13 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
               <div className="stack-y-3">
                 {/* Amount */}
                 <div className="bg-white rounded-[28px] shadow-xl shadow-amber-950/10 px-6 py-5 text-center">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                    {hasCatalog ? "Total" : "Amount"}
-                  </p>
                   {hasCatalog ? (
-                    <p className="mt-1 text-4xl font-black tracking-tight text-slate-900">
+                    <p className={`font-black tracking-tight tabular-nums text-slate-900 ${cartTotal >= 100000 ? "text-3xl" : "text-4xl"}`}>
                       <span className="text-base font-bold text-slate-400 mr-1.5 align-middle">ETB</span>
                       {formatEtb(cartTotal)}
                     </p>
                   ) : (
-                    <div className="mt-1 flex items-baseline justify-center gap-2">
+                    <div className="flex items-baseline justify-center gap-2">
                       <span className="text-lg font-bold text-slate-400">ETB</span>
                       <input
                         ref={inputRef}
@@ -736,7 +733,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                         }}
                         // Grows with the digits so "ETB" stays snug against the number.
                         style={{ width: `${Math.max(amount.length, 4) * 0.62}em` }}
-                        className="bg-transparent text-5xl font-black tracking-tight tabular-nums text-slate-900 outline-hidden placeholder:text-slate-200 max-w-[75%]"
+                        className={`bg-transparent font-black tracking-tight tabular-nums ${amount.length > 6 ? "text-4xl" : "text-5xl"} text-slate-900 outline-hidden placeholder:text-slate-200 max-w-[75%]`}
                         aria-label="Amount in ETB"
                       />
                     </div>
@@ -790,7 +787,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                                   {checked && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
                                 </span>
                                 <span className="min-w-0">
-                                  <span className={`block truncate text-sm ${checked ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
+                                  <span className={`line-clamp-2 wrap-break-word text-sm leading-snug ${checked ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
                                     {item.name}
                                   </span>
                                   <span className="block text-xs font-semibold text-[#b4760f]">ETB {formatEtb(item.price)}</span>
@@ -865,7 +862,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                         setStepError(null)
                         setTableNo(e.target.value)
                       }}
-                      className="mt-3 w-full bg-transparent text-center text-4xl font-black tracking-tight text-slate-900 outline-hidden placeholder:text-slate-200"
+                      className={`mt-3 w-full bg-transparent text-center font-black ${tableNo.length > 8 ? "text-2xl" : "text-4xl"} tracking-tight text-slate-900 outline-hidden placeholder:text-slate-200`}
                     />
                     <div className="mx-auto mt-2 h-px w-32 bg-linear-to-r from-transparent via-amber-300 to-transparent" />
                   </div>
@@ -884,7 +881,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                       </div>
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold text-slate-900">{merchant?.name}</p>
+                      <p className="line-clamp-2 wrap-break-word text-sm font-bold text-slate-900">{merchant?.name}</p>
                       <p className="font-mono text-xs text-slate-400">{merchant?.accountNumber}</p>
                     </div>
                   </div>
@@ -896,10 +893,10 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                   </div>
 
                   {hasCatalog && cart.length > 0 && (
-                    <ul className="mx-4 border-t border-dashed border-slate-200 py-3 stack-y-1.5 text-sm">
+                    <ul className="mx-4 max-h-56 overflow-y-auto overscroll-contain border-t border-dashed border-slate-200 py-3 stack-y-2 text-sm">
                       {cart.map((line) => (
-                        <li key={line.itemId} className="flex items-center justify-between gap-3">
-                          <span className="min-w-0 truncate text-slate-700">
+                        <li key={line.itemId} className="flex items-start justify-between gap-3">
+                          <span className="min-w-0 wrap-break-word text-slate-700">
                             {line.name} <span className="text-slate-400">× {line.qty}</span>
                           </span>
                           <span className="shrink-0 font-medium text-slate-800">{formatEtb(line.price * line.qty)}</span>
@@ -937,7 +934,7 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
                   "Pay"
                 ) : (
                   <>
-                    Continue <ArrowRight className="w-4 h-4" />
+                    Continue
                   </>
                 )}
               </button>
@@ -951,9 +948,9 @@ export default function MerchantQrPaymentPage({ params }: { params: Promise<{ to
 
 function SummaryRow({ label, value }: { label: string; value?: string | null }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-slate-400">{label}</span>
-      <span className="font-semibold text-slate-800 truncate">{value || "—"}</span>
+    <div className="flex items-start justify-between gap-3">
+      <span className="shrink-0 text-slate-400">{label}</span>
+      <span className="min-w-0 text-right font-semibold text-slate-800 wrap-break-word">{value || "—"}</span>
     </div>
   )
 }
@@ -971,7 +968,7 @@ function MerchantStrip({ merchant, tableNo }: { merchant: any; tableNo: string |
         </div>
       </div>
       <div className="min-w-0 flex-1">
-        <p className="font-bold text-slate-900 text-sm truncate">{merchant.name}</p>
+        <p className="font-bold text-slate-900 text-sm line-clamp-2 wrap-break-word">{merchant.name}</p>
         <div className="flex items-center gap-1 mt-0.5">
           <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
           <span className="text-xs text-emerald-700 font-semibold">Verified merchant</span>
@@ -980,7 +977,7 @@ function MerchantStrip({ merchant, tableNo }: { merchant: any; tableNo: string |
       {tableNo && (
         <div className="shrink-0 rounded-xl bg-[#2b1709] px-3 py-1.5 text-center text-white">
           <p className="text-[8px] font-bold uppercase tracking-widest text-amber-200/70">Table</p>
-          <p className="text-sm font-black leading-tight">{tableNo}</p>
+          <p className="max-w-[88px] text-sm font-black leading-tight wrap-break-word">{tableNo}</p>
         </div>
       )}
     </div>
