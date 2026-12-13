@@ -7,10 +7,13 @@ import { headers } from "next/headers";
 import { NonceProvider } from "@/components/nonce-provider";
 import { PWARegister } from "@/components/pwa-register";
 import { RadixOverlayFix } from "@/components/radix-overlay-fix";
-import { Inter } from 'next/font/google';
+import localFont from 'next/font/local';
 
-const inter = Inter({
-  subsets: ['latin'],
+// Inter (variable weight, latin, OFL-1.1, from @fontsource-variable/inter 5.3.2),
+// bundled so builds don't fetch from Google Fonts — the build network blocks it.
+const inter = localFont({
+  src: './fonts/inter-latin-wght-normal.woff2',
+  weight: '100 900',
   display: 'swap',
   variable: '--font-inter',
 });
