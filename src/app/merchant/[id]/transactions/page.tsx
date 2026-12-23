@@ -762,9 +762,9 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   }
 
   return (
-    <div className="max-w-6xl mx-auto stack-y-6 pb-12 px-4 sm:px-6">
+    <div className="mx-auto max-w-6xl stack-y-4 pb-6 md:stack-y-6">
       {/* Minimal Header */}
-      <header className="flex flex-col gap-4 pt-6 md:flex-row md:items-center md:justify-between">
+      <header className="flex flex-col gap-3 pt-1 md:flex-row md:items-center md:justify-between md:gap-4 md:pt-4">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Transactions</h1>
           {!rangeReady ? (
@@ -784,13 +784,13 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="relative flex-1 md:w-64">
+          <div className="relative min-w-0 flex-1 md:w-64">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search order ID or customer phone..."
-              className="h-10 pl-9 rounded-xl border-slate-200 bg-white shadow-xs focus:ring-amber-500/20"
+              className="h-10 pl-9 rounded-xl border-slate-200 bg-white text-sm shadow-xs focus:ring-amber-500/20"
             />
           </div>
 
@@ -800,7 +800,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
             title="Export current summary"
             onClick={exportSummaryToCSV}
             disabled={!rangeReady}
-            className="h-10 w-10 rounded-xl border-slate-200 bg-white p-0 text-slate-700 shadow-xs"
+            className="h-10 w-10 shrink-0 rounded-xl border-slate-200 bg-white p-0 text-slate-700 shadow-xs"
           >
             <Download className="h-4 w-4" />
           </Button>
@@ -810,7 +810,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
               <Button
                 variant="outline"
                 className={cn(
-                  "h-10 rounded-xl border-slate-200 bg-white px-4 font-semibold text-slate-700 shadow-xs gap-2",
+                  "h-10 shrink-0 rounded-xl border-slate-200 bg-white px-3 font-semibold text-slate-700 shadow-xs gap-2 sm:px-4",
                   hasActiveFilters && "border-amber-200 bg-amber-50 text-amber-700"
                 )}
               >
@@ -967,23 +967,23 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       {/* Sales Summary Cards — first card names what's being summarized (an item,
           a category, a status, or "All Sales" by default); the other two report
           how many sold and how much that came to under the same scope. */}
-      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-        <div className="rounded-2xl border border-amber-200/70 bg-linear-to-br from-amber-50/80 to-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
-          <div className="flex items-start justify-between gap-2 mb-1">
-            <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-amber-700/70">Showing</p>
-            <p className="shrink-0 text-[9px] font-bold text-amber-700/50">{summaryDateLabel}</p>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3">
+        <div className="col-span-2 min-w-0 rounded-2xl border border-amber-200/70 bg-linear-to-br from-amber-50/80 to-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:col-span-1 sm:p-4">
+          <div className="mb-1 flex min-w-0 items-start justify-between gap-2">
+            <p className="shrink-0 text-[9px] font-bold uppercase tracking-[0.15em] text-amber-700/70">Showing</p>
+            <p className="min-w-0 truncate text-right text-[9px] font-bold text-amber-700/50">{summaryDateLabel}</p>
           </div>
           <p className="wrap-break-word text-sm font-black leading-tight text-[#5b371f] sm:text-base sm:leading-6">
             {summaryLabel}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
+        <div className="min-w-0 rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
           <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-slate-400 mb-1">Sold</p>
           <p className="truncate text-lg font-black leading-tight text-slate-900 sm:text-xl sm:leading-7">{rangeReady ? summaryCards.count : "—"}</p>
         </div>
 
-        <div className="rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
+        <div className="min-w-0 rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-shadow duration-200 hover:shadow-md sm:p-4">
           <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-slate-400 mb-1">Total</p>
           <p className="truncate text-lg font-black leading-tight text-[#5b371f] sm:text-xl sm:leading-7">
             {!rangeReady ? "—" : (summaryCards.totals.length > 0
@@ -999,7 +999,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
       </div>
 
       {/* Transaction List */}
-      <main className="stack-y-3">
+      <section className="stack-y-2.5 sm:stack-y-3">
         {!rangeReady ? (
           <div className="flex flex-col items-center justify-center gap-3 py-20 bg-white rounded-3xl border border-slate-100 shadow-xs">
             <p className="text-sm font-bold text-slate-400">
@@ -1030,12 +1030,12 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
           <div className="stack-y-3">
             {pageItems.items.map((tx) => (
               <Card key={tx.id} className="group rounded-[20px] border-slate-100 bg-white hover:border-amber-100 hover:shadow-md transition-all duration-300 overflow-hidden shadow-xs">
-                <CardContent className="p-4 sm:p-5">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-4 min-w-0">
+                <CardContent className="p-3.5 sm:p-5">
+                  <div className="flex items-center justify-between gap-2 sm:gap-4">
+                    <div className="flex min-w-0 flex-1 items-center gap-4">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 mb-0.5">
-                          <span className="text-sm font-black text-slate-900 truncate">
+                        <div className="mb-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="text-sm font-black text-slate-900">
                             {formatAmount(tx.amount, currencyOf(tx))}
                             <LoyaltyDiscountNote loyalty={tx.userCredentials?.loyalty} />
                           </span>
@@ -1148,7 +1148,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
             </Button>
           </div>
         )}
-      </main>
+      </section>
     </div>
   )
 }

@@ -286,7 +286,7 @@ export function LoyaltyTab({ merchantId, canManage }: Props) {
     <div className="stack-y-6">
       {program && !editing && (
         <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-          <CardContent className="p-5">
+          <CardContent className="p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <p className="truncate font-semibold text-[#5b371f]">{program.name}</p>
@@ -341,13 +341,13 @@ export function LoyaltyTab({ merchantId, canManage }: Props) {
 
       {(!program || editing) && (
       <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-        <CardHeader className="pb-2">
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <CardTitle className="text-lg text-[#5b371f]">{program ? "Edit program" : "Start a loyalty program"}</CardTitle>
           <p className="text-sm text-[#754319]/70">
             Reward customers who keep coming back. Visits are counted from NibTera payments, once per day.
           </p>
         </CardHeader>
-        <CardContent className="stack-y-6 p-6 pt-2">
+        <CardContent className="stack-y-6 p-4 pt-2 sm:p-6 sm:pt-2">
           <div className="stack-y-2">
             <Label htmlFor="loyalty-name">Program name</Label>
             <Input

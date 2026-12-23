@@ -1,28 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState, useRef } from "react"
-import {
-  Gift,
-  Loader2,
-  Save,
-  Upload,
-  Plus,
-  Trash2,
-  Users,
-  History,
-  FileSpreadsheet,
-  AlertCircle,
-  Settings2,
-  Power,
-  PowerOff,
-  Download,
-  Search,
-  Filter,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
-} from "lucide-react"
+import { Gift, Loader2, Save, Upload, Plus, Trash2, Users, History, FileSpreadsheet, AlertCircle, Settings2, Power, PowerOff, Download, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -773,7 +752,7 @@ export function CashbackTab({ merchantId }: Props) {
   }
 
   return (
-    <div className="stack-y-6 p-4 md:p-8">
+    <div className="stack-y-4 sm:stack-y-6">
       <AlertDialog
         open={!!confirmState}
         onOpenChange={(open) => {
@@ -895,7 +874,7 @@ export function CashbackTab({ merchantId }: Props) {
       </div>
 
       <Card className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
-        <CardContent className="p-6">
+        <CardContent className="p-4 sm:p-6">
           <div className="flex items-center justify-between gap-4">
             <div className="stack-y-0.5">
               <Label htmlFor="cashback-enabled" className="text-base font-semibold text-[#5b371f]">
@@ -952,10 +931,10 @@ export function CashbackTab({ merchantId }: Props) {
           <div className="mt-6 stack-y-6">
             <TabsContent value="settings" className="stack-y-6">
               <Card className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
-                <CardHeader className="pb-2">
+                <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
                   <CardTitle className="text-base text-[#5b371f]">General configuration</CardTitle>
                 </CardHeader>
-                <CardContent className="stack-y-6">
+                <CardContent className="stack-y-6 p-4 pt-0 sm:p-6 sm:pt-0">
                   <div className="grid gap-6 md:grid-cols-2">
                     <div className="stack-y-2">
                       <Label className="text-sm font-medium">Operation mode</Label>
@@ -1040,7 +1019,7 @@ export function CashbackTab({ merchantId }: Props) {
 
             <TabsContent value="categories" className="stack-y-6">
               <Card className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
-                <CardHeader className="pb-2 flex flex-row items-center justify-between">
+                <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between sm:p-6 sm:pb-2">
                   <CardTitle className="text-base text-[#5b371f]">Management categories</CardTitle>
                   <Dialog
                       open={isCategoryModalOpen}
@@ -1115,7 +1094,7 @@ export function CashbackTab({ merchantId }: Props) {
                       </DialogContent>
                     </Dialog>
                   </CardHeader>
-                  <CardContent className="stack-y-6">
+                  <CardContent className="stack-y-6 p-4 pt-0 sm:p-6 sm:pt-0">
                     <div className="grid gap-4">
                       {config?.categories.map((cat) => (
                         <CategoryRow
@@ -1140,10 +1119,10 @@ export function CashbackTab({ merchantId }: Props) {
 
             <TabsContent value="customers" className="stack-y-6">
               <Card className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
-                <CardHeader className="stack-y-4 pb-4">
+                <CardHeader className="p-4 stack-y-4 pb-4 sm:p-6 sm:pb-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <CardTitle className="flex items-center gap-2 whitespace-nowrap text-base text-[#5b371f]">
-                      <Users className="h-4 w-4" /> Eligible customers
+                    <CardTitle className="whitespace-nowrap text-base text-[#5b371f]">
+                      Eligible customers
                     </CardTitle>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1310,7 +1289,7 @@ export function CashbackTab({ merchantId }: Props) {
                     </div>
                   </div>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
                   <div className="max-h-[400px] overflow-auto rounded-xl border border-slate-100 bg-white">
                     <table className="w-full min-w-[560px] text-sm">
                       <thead className="bg-slate-50/50 sticky top-0 border-b">
@@ -1382,9 +1361,9 @@ export function CashbackTab({ merchantId }: Props) {
 
             <TabsContent value="history" className="stack-y-6">
               <Card className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
-                <CardHeader className="pb-2 flex flex-row items-center justify-between">
-                  <CardTitle className="text-base text-[#5b371f] flex items-center gap-2">
-                    <History className="h-4 w-4" /> Transaction history
+                <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between sm:p-6 sm:pb-2">
+                  <CardTitle className="text-base text-[#5b371f]">
+                    Transaction history
                   </CardTitle>
                   <Button
                     size="sm"
@@ -1401,7 +1380,7 @@ export function CashbackTab({ merchantId }: Props) {
                     Export CSV
                   </Button>
                 </CardHeader>
-                <CardContent className="stack-y-4">
+                <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
                   {/* Filters */}
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="relative flex-1 min-w-[200px]">
@@ -1419,10 +1398,7 @@ export function CashbackTab({ merchantId }: Props) {
                     </div>
                     <Select value={statusFilter} onValueChange={setStatusFilter}>
                       <SelectTrigger className="h-10 flex-1 rounded-xl border-slate-200 bg-white sm:w-40 sm:flex-none">
-                        <div className="flex items-center gap-2">
-                          <Filter className="h-4 w-4" />
-                          <SelectValue placeholder="Status" />
-                        </div>
+<SelectValue placeholder="Status" />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="ALL">All Statuses</SelectItem>

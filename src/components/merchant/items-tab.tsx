@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
-import { Loader2, Plus, Trash2, Pencil, Check, X, Package, FolderPlus, Tag, Upload, Download, ChevronLeft, ChevronRight } from "lucide-react"
+import { Loader2, Trash2, Pencil, Check, X, Upload, Download, ChevronLeft, ChevronRight } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -435,10 +435,9 @@ export function ItemsTab({ merchantId }: Props) {
       </AlertDialog>
 
       <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-        <CardHeader className="pb-2">
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-              <Package className="h-5 w-5 text-[#754319]" />
+            <CardTitle className="text-base text-[#5b371f] sm:text-lg">
               Items & Categories
             </CardTitle>
             <div className="flex items-center gap-2">
@@ -478,7 +477,7 @@ export function ItemsTab({ merchantId }: Props) {
             </div>
           </div>
         </CardHeader>
-        <CardContent className="stack-y-4">
+        <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
 
           <div className="stack-y-2 rounded-xl border border-black/5 bg-slate-50/60 p-3">
             <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -506,12 +505,12 @@ export function ItemsTab({ merchantId }: Props) {
                 </span>
               ))}
             </div>
-            <div className="flex items-end gap-2">
+            <div className="flex items-center gap-2">
               <Input
                 value={newMainCategoryName}
                 onChange={(e) => setNewMainCategoryName(e.target.value)}
                 placeholder="e.g. Foods, Soft Drinks"
-                className="h-9 max-w-[220px] rounded-xl bg-white"
+                className="h-10 min-w-0 flex-1 rounded-xl bg-white"
                 maxLength={40}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -522,22 +521,18 @@ export function ItemsTab({ merchantId }: Props) {
               />
               <Button
                 variant="outline"
-                className="h-9 rounded-xl"
+                className="h-10 shrink-0 rounded-xl px-4"
                 onClick={handleAddMainCategory}
                 disabled={addingMainCategory || !newMainCategoryName.trim()}
               >
-                {addingMainCategory ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Plus className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                Add Main Category
+                {addingMainCategory && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Add
               </Button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-black/5 bg-slate-50/60 p-3">
-            <div className="min-w-[180px] flex-1 stack-y-1.5">
+          <div className="grid grid-cols-[1fr_auto] items-end gap-2 rounded-xl border border-black/5 bg-slate-50/60 p-3 sm:grid-cols-[1fr_auto_auto]">
+            <div className="min-w-0 stack-y-1.5">
               <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 New category (optional)
               </Label>
@@ -545,7 +540,7 @@ export function ItemsTab({ merchantId }: Props) {
                 value={newCategoryName}
                 onChange={(e) => setNewCategoryName(e.target.value)}
                 placeholder="e.g. Drinks, Main Course"
-                className="h-9 rounded-xl bg-white"
+                className="h-10 rounded-xl bg-white"
                 maxLength={40}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -556,10 +551,10 @@ export function ItemsTab({ merchantId }: Props) {
               />
             </div>
             {mainCategories.length > 0 && (
-              <div className="min-w-[160px] stack-y-1.5">
+              <div className="order-last col-span-2 stack-y-1.5 sm:order-0 sm:col-span-1 sm:w-44">
                 <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Main category</Label>
                 <Select value={newCategoryMainCategoryId} onValueChange={setNewCategoryMainCategoryId}>
-                  <SelectTrigger className="h-9 rounded-xl bg-white">
+                  <SelectTrigger className="h-10 rounded-xl bg-white">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -575,21 +570,17 @@ export function ItemsTab({ merchantId }: Props) {
             )}
             <Button
               variant="outline"
-              className="h-9 rounded-xl"
+              className="h-10 rounded-xl px-4"
               onClick={handleAddCategory}
               disabled={addingCategory || !newCategoryName.trim()}
             >
-              {addingCategory ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderPlus className="mr-1.5 h-3.5 w-3.5" />
-              )}
-              Add Category
+              {addingCategory && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Add
             </Button>
           </div>
 
-          <div className="grid gap-2 rounded-xl border border-amber-200 bg-amber-50/40 p-3 sm:grid-cols-[1fr_120px_100px_160px_auto]">
-            <div className="stack-y-1.5">
+          <div className="grid grid-cols-2 gap-2 rounded-xl border border-amber-200 bg-amber-50/40 p-3 sm:grid-cols-[1fr_120px_100px_160px_auto]">
+            <div className="col-span-2 min-w-0 stack-y-1.5 sm:col-span-1">
               <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Item name</Label>
               <Input
                 value={itemForm.name}
@@ -599,7 +590,7 @@ export function ItemsTab({ merchantId }: Props) {
                 maxLength={60}
               />
             </div>
-            <div className="stack-y-1.5">
+            <div className="min-w-0 stack-y-1.5">
               <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Price</Label>
               <Input
                 value={itemForm.price}
@@ -612,7 +603,7 @@ export function ItemsTab({ merchantId }: Props) {
                 className="h-9 rounded-xl bg-white"
               />
             </div>
-            <div className="stack-y-1.5">
+            <div className="min-w-0 stack-y-1.5">
               <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Currency</Label>
               <Select
                 value={itemForm.currency}
@@ -630,7 +621,7 @@ export function ItemsTab({ merchantId }: Props) {
                 </SelectContent>
               </Select>
             </div>
-            <div className="stack-y-1.5">
+            <div className="col-span-2 min-w-0 stack-y-1.5 sm:col-span-1">
               <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Category</Label>
               <Select
                 value={itemForm.categoryId}
@@ -649,13 +640,14 @@ export function ItemsTab({ merchantId }: Props) {
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex items-end">
+            <div className="col-span-2 flex items-end sm:col-span-1">
               <Button
                 onClick={handleAddItem}
                 disabled={addingItem || !itemForm.name.trim() || !itemForm.price}
-                className="h-9 w-full rounded-xl border border-white/20 bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-xs shadow-amber-950/15 hover:opacity-95 sm:w-auto sm:px-4"
+                className="h-10 w-full rounded-xl border border-white/20 bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-xs shadow-amber-950/15 hover:opacity-95 sm:h-9 sm:w-auto sm:px-4"
               >
-                {addingItem ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                {addingItem && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                Add item
               </Button>
             </div>
           </div>
@@ -669,9 +661,8 @@ export function ItemsTab({ merchantId }: Props) {
               {pagedGroups.map(({ category, items: groupItems }) => {
                 return (
                   <div key={category?.id ?? "uncategorized"} className="overflow-hidden rounded-xl border border-black/5">
-                    <div className="flex items-center justify-between gap-2 border-b border-black/5 bg-slate-50 px-4 py-2">
-                      <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
-                        <Tag className="h-3.5 w-3.5" />
+                    <div className="flex items-center justify-between gap-2 border-b border-black/5 bg-slate-50 px-3 py-2 sm:px-4">
+                      <p className="min-w-0 truncate text-xs font-bold uppercase tracking-wide text-slate-500">
                         {category ? category.name : "Uncategorized"} ({groupItems.length})
                       </p>
                       <div className="flex items-center gap-2">
@@ -829,7 +820,7 @@ function CategoryItemsList({
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-2 border-b border-black/5 bg-slate-50/50 px-4 py-1.5">
+      <div className="flex items-center justify-between gap-2 border-b border-black/5 bg-slate-50/50 px-3 py-1.5 sm:px-4">
         <label className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">
           <Checkbox checked={allSelected} onCheckedChange={toggleSelectAll} />
           Select all ({items.length})
@@ -847,14 +838,14 @@ function CategoryItemsList({
       </div>
       <div className="divide-y divide-black/5">
         {pageItems.map((item) => (
-          <div key={item.id} className="flex items-center justify-between gap-2 px-4 py-2 text-sm">
+          <div key={item.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm sm:px-4">
             {editingItemId === item.id ? (
               <>
-                <div className="flex flex-1 flex-wrap items-center gap-2">
+                <div className="grid min-w-0 flex-1 grid-cols-[1fr_5rem] gap-2 sm:flex sm:flex-wrap sm:items-center">
                   <Input
                     value={editItemForm.name}
                     onChange={(e) => setEditItemForm((p) => ({ ...p, name: e.target.value }))}
-                    className="h-8 min-w-[120px] flex-1 rounded-lg text-sm"
+                    className="col-span-2 h-9 min-w-0 rounded-lg text-sm sm:h-8 sm:min-w-[120px] sm:flex-1"
                     autoFocus
                     maxLength={60}
                   />
@@ -866,14 +857,14 @@ function CategoryItemsList({
                         setEditItemForm((p) => ({ ...p, price: val }))
                       }
                     }}
-                    className="h-8 w-24 rounded-lg text-sm"
+                    className="h-9 min-w-0 rounded-lg text-sm sm:h-8 sm:w-24"
                     inputMode="decimal"
                   />
                   <Select
                     value={editItemForm.currency}
                     onValueChange={(v) => setEditItemForm((p) => ({ ...p, currency: v as ItemCurrency }))}
                   >
-                    <SelectTrigger className="h-8 w-20 rounded-lg text-xs">
+                    <SelectTrigger className="h-9 w-full rounded-lg text-xs sm:h-8 sm:w-20">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -888,7 +879,7 @@ function CategoryItemsList({
                     value={editItemForm.categoryId}
                     onValueChange={(v) => setEditItemForm((p) => ({ ...p, categoryId: v }))}
                   >
-                    <SelectTrigger className="h-8 w-36 rounded-lg text-xs">
+                    <SelectTrigger className="col-span-2 h-9 w-full rounded-lg text-xs sm:h-8 sm:w-36">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -926,16 +917,18 @@ function CategoryItemsList({
               </>
             ) : (
               <>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <Checkbox
                     checked={selected.has(item.id)}
                     onCheckedChange={() => toggleSelectOne(item.id)}
                     aria-label={`Select ${item.name}`}
                   />
-                  <span className={item.isActive ? "" : "text-slate-400 line-through"}>{item.name}</span>
-                  <span className="text-xs font-semibold text-[#754319]">
-                    {item.currency ?? "ETB"} {item.price.toLocaleString()}
-                  </span>
+                  <div className="min-w-0 sm:flex sm:items-center sm:gap-2">
+                    <p className={`truncate ${item.isActive ? "" : "text-slate-400 line-through"}`}>{item.name}</p>
+                    <p className="shrink-0 text-xs font-semibold text-[#754319]">
+                      {item.currency ?? "ETB"} {item.price.toLocaleString()}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
                   <Switch checked={item.isActive} onCheckedChange={() => onToggleActive(item)} />

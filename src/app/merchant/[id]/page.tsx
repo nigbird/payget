@@ -1840,14 +1840,14 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   }
 
   return (
-    <div className="stack-y-4 pb-24 md:pb-4">
-      <section className="rounded-3xl border border-amber-200/30 bg-white/80 p-4 sm:p-5 md:p-6 shadow-xl backdrop-blur-md">
+    <div className="stack-y-4 pb-4">
+      <section className="rounded-2xl border border-amber-200/30 bg-white/80 p-4 sm:p-5 md:rounded-3xl md:p-6 shadow-md md:shadow-xl backdrop-blur-md">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="stack-y-3">
             <div>
               <p className="text-[9px] md:text-[10px] uppercase tracking-[0.2em] text-amber-700/70">Merchant Dashboard</p>
-              <div className="mt-1.5 md:mt-2 flex items-center gap-2 md:gap-3">
-                <h1 className="text-xl md:text-3xl leading-tight font-bold text-[#5b371f] md:leading-9">
+              <div className="mt-1.5 md:mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 md:gap-3">
+                <h1 className="min-w-0 wrap-break-word text-xl md:text-3xl leading-tight font-bold text-[#5b371f] md:leading-9">
                   Welcome back, {merchant.name}
                 </h1>
                 <div className="flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-0.5 md:py-1 rounded-full bg-emerald-50 border border-emerald-100/50">
@@ -1916,15 +1916,15 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         </Card>
       )}
 
-      <section className="mt-6">
-        <div className="flex flex-col gap-2 mb-4">
+      <section className="mt-4 md:mt-6">
+        <div className="mb-3 flex flex-col gap-2 md:mb-4">
           <div className="flex items-center justify-between">
             <div className="flex p-1 bg-amber-50/50 border border-amber-100/50 rounded-xl">
               {(["today", "week", "month", "year"] as const).map((range) => (
                 <button
                   key={range}
                   onClick={() => setTimeRange(range)}
-                  className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all sm:px-4 ${
                     timeRange === range
                       ? "bg-white text-amber-900 shadow-xs"
                       : "text-slate-500 hover:text-slate-700"
@@ -1942,15 +1942,15 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
           {/* Revenue Card */}
           <Card className="card-honey-glass overflow-hidden rounded-3xl border-amber-200/20 bg-white/80 shadow-xl backdrop-blur-md transition-all duration-300 hover:-translate-y-1.5 hover:shadow-2xl hover:bg-white/90">
-            <CardContent className="p-6">
+            <CardContent className="p-4 sm:p-6">
               <div className="flex flex-col">
                 <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-amber-800/60 mb-1">Revenue</p>
                 {(stats?.currentTotals.length ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
                   <div key={currency} className="flex items-baseline gap-2">
-                    <span className="text-3xl font-black text-[#5b371f]">
+                    <span className="text-2xl font-black text-[#5b371f] sm:text-3xl">
                       {stats ? total.toLocaleString(undefined, { minimumFractionDigits: 2 }) : "—"}
                     </span>
                     <span className="text-sm font-bold text-amber-800/40">{currency}</span>
@@ -1962,13 +1962,13 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
 
           {/* Sales Overview Card */}
           <Card className="card-honey-glass overflow-hidden rounded-3xl border-amber-200/20 bg-white/80 shadow-xl backdrop-blur-md transition-all duration-300 hover:-translate-y-1.5 hover:shadow-2xl hover:bg-white/90">
-            <CardContent className="p-6">
+            <CardContent className="p-4 sm:p-6">
               <div className="flex items-center justify-between">
                 <div className="flex flex-col">
                   <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-amber-800/60 mb-1">Sales Overview</p>
                   {(stats?.currentTotals.length ? stats.currentTotals : [{ currency: CBS_CURRENCY, total: 0 }]).map(({ currency, total }) => (
                     <div key={currency} className="flex items-baseline gap-2">
-                      <span className="text-3xl font-black text-[#5b371f]">
+                      <span className="text-2xl font-black text-[#5b371f] sm:text-3xl">
                         {stats ? total.toLocaleString(undefined, { minimumFractionDigits: 2 }) : "—"}
                       </span>
                       <span className="text-sm font-bold text-amber-800/40">{currency}</span>

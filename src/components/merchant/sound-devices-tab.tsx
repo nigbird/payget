@@ -2,17 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { QRCodeCanvas } from "qrcode.react"
-import {
-  BellRing,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  Loader2,
-  Plus,
-  Speaker,
-  Trash2,
-} from "lucide-react"
+import { BellRing, ChevronLeft, ChevronRight, Copy, ExternalLink, Loader2, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -135,21 +125,21 @@ export function SoundDevicesTab({ merchantId, canManage }: Props) {
   return (
     <div className="stack-y-6">
       <Card className="rounded-2xl border-[#f8b513]/30 bg-linear-to-br from-[#fff9ef] to-[#fdf1d4] shadow-xs">
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-            <Speaker className="h-5 w-5 text-[#754319]" />
+        <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-3">
+          <CardTitle className="text-lg text-[#5b371f]">
             Payment Sound Devices
           </CardTitle>
         </CardHeader>
-        <CardContent className="stack-y-4 text-sm text-[#754319]/80">
+        <CardContent className="stack-y-4 text-sm text-[#754319]/80 p-4 pt-0 sm:p-6 sm:pt-0">
           <p>
             Announces every payment out loud on a phone or PC at your counter. Add a device, open its link, keep the
             volume up.
           </p>
           {canManage && (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-              <div className="flex-1 stack-y-1.5">
-                <Label htmlFor="sound-device-name">Device name</Label>
+            <div className="stack-y-1.5">
+              <Label htmlFor="sound-device-name">Device name</Label>
+              <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
                 <Input
                   id="sound-device-name"
                   placeholder="e.g. Front counter phone"
@@ -162,17 +152,18 @@ export function SoundDevicesTab({ merchantId, canManage }: Props) {
                 />
                 {nameError && <p className="text-xs text-destructive">{nameError}</p>}
               </div>
-              <Button onClick={addDevice} disabled={adding || !name.trim()} className="min-h-10">
-                {adding ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
-                Add device
+              <Button onClick={addDevice} disabled={adding || !name.trim()} className="h-10 shrink-0 px-4">
+                {adding && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Add
               </Button>
+              </div>
             </div>
           )}
         </CardContent>
       </Card>
 
       <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pb-3">
+        <CardHeader className="p-4 flex flex-row flex-wrap items-center justify-between gap-3 pb-3 sm:p-6 sm:pb-3">
           <CardTitle className="text-lg text-[#5b371f]">
             Paired devices
             {devices.length > 0 && (
@@ -184,7 +175,7 @@ export function SoundDevicesTab({ merchantId, canManage }: Props) {
             Send test announcement
           </Button>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
           {loading ? (
             <Loader2 className="h-5 w-5 animate-spin text-[#754319]" />
           ) : devices.length === 0 ? (

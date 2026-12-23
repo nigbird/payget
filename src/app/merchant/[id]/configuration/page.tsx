@@ -4,7 +4,7 @@ import { use, useCallback, useEffect, useMemo, useState, type ComponentType } fr
 import Link from "next/link"
 import Image from "next/image"
 import { z } from "zod"
-import { Building2, CheckCircle2, ChevronLeft, Loader2, Save, User, Lock, Shield, Edit3, CheckCircle, AlertCircle, Eye, EyeOff, Gift, QrCode, RefreshCw, Download, RotateCw, ListChecks, Package, Speaker, ClipboardList, Award } from "lucide-react"
+import { Building2, CheckCircle2, ChevronLeft, Loader2, Save, User, Eye, EyeOff, Gift, QrCode, RefreshCw, Download, RotateCw, ListChecks, Package, Speaker, ClipboardList, Award, Upload, ImageIcon } from "lucide-react"
 import { CashbackTab } from "@/components/merchant/cashback-tab"
 import { EligibleCustomersTab } from "@/components/merchant/eligible-customers-tab"
 import { ItemsTab } from "@/components/merchant/items-tab"
@@ -64,15 +64,16 @@ type ProfileData = {
 
 type TabValue = "system" | "profile" | "cashback" | "eligibility" | "items" | "orders" | "loyalty" | "sound"
 
-const TABS: { value: TabValue; label: string; icon: ComponentType<{ className?: string }> }[] = [
-  { value: "system", label: "System Configuration", icon: Building2 },
-  { value: "profile", label: "Profile & Security", icon: User },
-  { value: "cashback", label: "Cashback", icon: Gift },
-  { value: "eligibility", label: "Eligible Customers", icon: ListChecks },
-  { value: "items", label: "Items", icon: Package },
-  { value: "orders", label: "Orders", icon: ClipboardList },
-  { value: "loyalty", label: "Loyalty", icon: Award },
-  { value: "sound", label: "Sound Devices", icon: Speaker },
+// shortLabel is what phones show, so more tabs fit across the screen.
+const TABS: { value: TabValue; label: string; shortLabel: string; icon: ComponentType<{ className?: string }> }[] = [
+  { value: "system", label: "System Configuration", shortLabel: "System", icon: Building2 },
+  { value: "profile", label: "Profile & Security", shortLabel: "Profile", icon: User },
+  { value: "cashback", label: "Cashback", shortLabel: "Cashback", icon: Gift },
+  { value: "eligibility", label: "Eligible Customers", shortLabel: "Eligibility", icon: ListChecks },
+  { value: "items", label: "Items", shortLabel: "Items", icon: Package },
+  { value: "orders", label: "Orders", shortLabel: "Orders", icon: ClipboardList },
+  { value: "loyalty", label: "Loyalty", shortLabel: "Loyalty", icon: Award },
+  { value: "sound", label: "Sound Devices", shortLabel: "Sound", icon: Speaker },
 ]
 
 const QR_DISPLAY_SIZE = 200
@@ -561,25 +562,25 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
   }
 
   return (
-    <div className="mx-auto max-w-5xl stack-y-5 pb-6">
-      <section className="rounded-3xl border border-white/40 bg-white/65 p-4 md:p-7 shadow-xl backdrop-blur-md">
-        <p className="text-xs uppercase tracking-[0.2em] text-[#754319]/70">Configuration</p>
-        <h1 className="mt-2 text-2xl md:text-3xl font-bold text-[#5b371f]">Account Settings</h1>
-        <p className="mt-1 text-sm text-[#754319]/70">
+    <div className="mx-auto max-w-5xl stack-y-3 pb-4 md:stack-y-5 md:pb-6">
+      <section className="px-1 pt-1 md:rounded-3xl md:border md:border-white/40 md:bg-white/65 md:p-7 md:shadow-xl md:backdrop-blur-md">
+        <p className="text-[10px] uppercase tracking-[0.2em] text-[#754319]/70 md:text-xs">Configuration</p>
+        <h1 className="mt-1 text-xl font-bold text-[#5b371f] md:mt-2 md:text-3xl">Account Settings</h1>
+        <p className="mt-1 text-xs text-[#754319]/70 md:text-sm">
           Manage your system configuration and personal profile in one organized view.
         </p>
       </section>
 
-      <Card className="rounded-3xl border-white/60 bg-white/70 shadow-xl backdrop-blur-xs overflow-hidden">
+      <Card className="overflow-hidden rounded-2xl border-white/60 bg-white/70 shadow-md backdrop-blur-xs md:rounded-3xl md:shadow-xl">
         <CardContent className="p-0">
           {/* Tab Navigation */}
-          <div className="border-b border-[#754319]/10 bg-white/60 px-3 md:px-5">
+          <div className="border-b border-[#754319]/10 bg-white/60 px-1.5 md:px-5">
             <div
               role="tablist"
               aria-label="Configuration sections"
               className="-mb-px flex items-center overflow-x-auto scrollbar-none [&::-webkit-scrollbar]:hidden"
             >
-              {TABS.map(({ value, label, icon: Icon }, index) => {
+              {TABS.map(({ value, label, shortLabel, icon: Icon }, index) => {
                 const active = activeTab === value
                 return (
                   <div key={value} className="flex flex-1 shrink-0 items-center">
@@ -590,14 +591,15 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                       aria-selected={active}
                       onClick={() => setActiveTab(value)}
                       title={label}
-                      className={`relative mx-1 my-2 flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition-colors duration-200 after:absolute after:inset-x-3 after:-bottom-2 after:h-0.5 after:rounded-full after:transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#f8b513]/40 ${
+                      className={`relative mx-0.5 my-2 flex h-9 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-[13px] md:mx-1 md:px-3 font-medium transition-colors duration-200 after:absolute after:inset-x-3 after:-bottom-2 after:h-0.5 after:rounded-full after:transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#f8b513]/40 ${
                         active
                           ? "bg-[#fdf6e7] text-[#5b371f] after:bg-[#f8b513]"
                           : "text-[#754319]/60 after:bg-transparent hover:bg-[#fdf6e7]/60 hover:text-[#5b371f]"
                       }`}
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? "text-[#754319]" : "text-[#754319]/50"}`} />
-                      {label}
+                      <Icon className={`hidden h-4 w-4 shrink-0 md:block ${active ? "text-[#754319]" : "text-[#754319]/50"}`} />
+                      <span className="md:hidden">{shortLabel}</span>
+                      <span className="hidden md:inline">{label}</span>
                     </button>
                   </div>
                 )
@@ -605,18 +607,17 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
             </div>
           </div>
 
-          <div className="p-6 md:p-8">
+          <div className="p-3 sm:p-5 md:p-8">
             {activeTab === "system" && (
-              <div className="stack-y-6">
+              <div className="stack-y-3 sm:stack-y-6">
                 {/* Transaction Limits Card */}
                 <Card className="rounded-2xl border-[#f8b513]/30 bg-linear-to-br from-[#fff9ef] to-[#fdf1d4] shadow-xs">
-                  <CardHeader className="pb-4">
-                    <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-                      <Shield className="h-5 w-5 text-[#754319]" />
+                  <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-4">
+                    <CardTitle className="text-base text-[#5b371f] sm:text-lg">
                       Transaction Limits
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="stack-y-4">
+                  <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
                     {!limitsUsage ? (
                       <div className="flex justify-center py-4">
                         <Loader2 className="h-5 w-5 animate-spin text-[#754319]" />
@@ -645,12 +646,11 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                   </CardContent>
                 </Card>
 
-                <div className="grid grid-cols-1 md:grid-cols-[1fr_2fr] gap-6">
+                <div className="grid grid-cols-1 gap-3 sm:gap-6 md:grid-cols-[1fr_2fr]">
                   {/* QR Code Section */}
-                  <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs flex flex-col items-center justify-center p-6 text-center">
+                  <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs flex flex-col items-center justify-center p-4 text-center sm:p-6">
                     <CardHeader className="pb-4 w-full text-left p-0 mb-4">
-                      <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-                        <QrCode className="h-5 w-5 text-[#754319]" />
+                      <CardTitle className="text-base text-[#5b371f] sm:text-lg">
                         Payment QR
                       </CardTitle>
                     </CardHeader>
@@ -732,13 +732,12 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
 
                   {/* Business Information Card */}
                   <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-                    <CardHeader className="pb-4">
-                      <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-                        <Building2 className="h-5 w-5 text-[#754319]" />
+                    <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-4">
+                      <CardTitle className="text-base text-[#5b371f] sm:text-lg">
                         Business Information
                       </CardTitle>
                     </CardHeader>
-                    <CardContent className="stack-y-4">
+                    <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
                       <div className="grid gap-4">
                         <div className="stack-y-2">
                           <Label htmlFor="companyName">Company Name</Label>
@@ -748,7 +747,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                             maxLength={50}
                             onChange={(e) => setFormData((p) => ({ ...p, companyName: e.target.value }))}
                             placeholder="Acme Payments Ltd."
-                            className="h-11 rounded-2xl border-white/60 bg-white/85"
+                            className="h-11 rounded-2xl border-[#754319]/15 bg-white"
                           />
                           <p className="text-xs text-muted-foreground">Public business identity shown on payment records and receipts.</p>
                           {errors.companyName && <p className="text-xs text-rose-600">{errors.companyName}</p>}
@@ -777,17 +776,16 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
             )}
 
             {activeTab === "profile" && (
-              <div className="stack-y-6">
+              <div className="stack-y-3 sm:stack-y-6">
                 {/* Profile Information Card */}
                 <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-                  <CardHeader className="pb-4">
-                    <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-                      <User className="h-5 w-5 text-[#754319]" />
+                  <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-4">
+                    <CardTitle className="text-base text-[#5b371f] sm:text-lg">
                       Profile Information
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="stack-y-4">
-                    <div className="grid gap-6 md:grid-cols-2">
+                  <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
+                    <div className="grid gap-4 md:grid-cols-2 md:gap-6">
                       <div className="stack-y-4">
                       <div className="stack-y-2">
                         <Label htmlFor="username">Email or Phone</Label>
@@ -797,19 +795,19 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                           maxLength={50}
                           onChange={(e) => setProfileData((p) => ({ ...p, username: e.target.value }))}
                           placeholder="email@example.com or 0912345678"
-                          className="h-11 rounded-2xl border-white/60 bg-white/85"
+                          className="h-11 rounded-2xl border-[#754319]/15 bg-white"
                         />
                         <p className="text-xs text-muted-foreground">This is your login username and can be either email or phone.</p>
                         {errors.username && <p className="text-xs text-rose-600">{errors.username}</p>}
                       </div>
                       </div>
 
-                      <div className="rounded-2xl border border-[#754319]/10 bg-white/70 p-4">
+                      <div className="min-w-0 rounded-2xl border border-[#754319]/10 bg-white/70 p-3 sm:p-4">
                         <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#754319]/70">Merchant logo</p>
                         <p className="mt-1 text-xs text-muted-foreground">Displayed on hosted payment pages and receipts.</p>
 
-                        <div className="mt-4 flex items-center gap-4">
-                          <div className="h-14 w-14 rounded-2xl bg-white ring-1 ring-[#754319]/10 overflow-hidden flex items-center justify-center">
+                        <div className="mt-3 flex min-w-0 items-center gap-3 sm:mt-4 sm:gap-4">
+                          <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-white ring-1 ring-[#754319]/10">
                             {merchant?.logoUrl ? (
                               <Image
                                 src={merchant.logoUrl}
@@ -819,22 +817,35 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                                 className="h-14 w-14 object-cover"
                               />
                             ) : (
-                              <span className="text-sm font-black tracking-wide text-[#5b371f]">—</span>
+                              <ImageIcon className="h-6 w-6 text-[#754319]/30" />
                             )}
                           </div>
 
-                          <div className="flex-1 stack-y-2">
-                            <Input
+                          <div className="min-w-0 flex-1 stack-y-1.5">
+                            {/* A real button instead of the browser's file input, which
+                                shows a clipped "Choose file No file chosen" on phones. */}
+                            <input
                               key={logoInputKey}
+                              id="merchantLogo"
                               type="file"
                               accept="image/png,image/jpeg,image/jpg,image/webp"
                               disabled={!canEdit || isLogoUploading}
-                              className="h-11 rounded-2xl border-white/60 bg-white/85"
+                              className="sr-only"
                               onChange={(e) => {
                                 const f = e.target.files?.[0]
                                 if (f) void handleLogoUpload(f)
                               }}
                             />
+                            <label
+                              htmlFor="merchantLogo"
+                              aria-disabled={!canEdit || isLogoUploading}
+                              className={`inline-flex h-10 max-w-full items-center gap-2 rounded-xl border border-[#754319]/15 bg-white px-3.5 text-sm font-semibold text-[#5b371f] shadow-xs transition-colors ${
+                                !canEdit || isLogoUploading ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-amber-50"
+                              }`}
+                            >
+                              {isLogoUploading ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Upload className="h-4 w-4 shrink-0" />}
+                              <span className="truncate">{isLogoUploading ? "Uploading..." : merchant?.logoUrl ? "Change logo" : "Upload logo"}</span>
+                            </label>
                             <p className="text-[11px] text-muted-foreground">
                               {canEdit ? "PNG / JPG / WEBP, up to 2MB." : "Only account admins can update the logo."}
                             </p>
@@ -847,13 +858,12 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
 
                 {/* Security Settings Card */}
                 <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-                  <CardHeader className="pb-4">
-                    <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-                      <Lock className="h-5 w-5 text-[#754319]" />
+                  <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-4">
+                    <CardTitle className="text-base text-[#5b371f] sm:text-lg">
                       Security Settings
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="stack-y-4">
+                  <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
                     <div className="grid gap-4">
                       <div className="stack-y-2">
                         <Label htmlFor="currentPassword">Current Password</Label>
@@ -864,7 +874,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                             value={profileData.currentPassword}
                             onChange={(e) => setProfileData((p) => ({ ...p, currentPassword: e.target.value }))}
                             placeholder="Enter current password"
-                            className="h-11 rounded-2xl border-white/60 bg-white/85 pr-10"
+                            className="h-11 rounded-2xl border-[#754319]/15 bg-white pr-10"
                           />
                           <button
                             type="button"
@@ -886,7 +896,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                             value={profileData.newPassword}
                             onChange={(e) => setProfileData((p) => ({ ...p, newPassword: e.target.value }))}
                             placeholder="Enter new password"
-                            className="h-11 rounded-2xl border-white/60 bg-white/85 pr-10"
+                            className="h-11 rounded-2xl border-[#754319]/15 bg-white pr-10"
                           />
                           <button
                             type="button"
@@ -909,7 +919,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                             value={profileData.confirmPassword}
                             onChange={(e) => setProfileData((p) => ({ ...p, confirmPassword: e.target.value }))}
                             placeholder="Confirm new password"
-                            className="h-11 rounded-2xl border-white/60 bg-white/85 pr-10"
+                            className="h-11 rounded-2xl border-[#754319]/15 bg-white pr-10"
                           />
                           <button
                             type="button"
@@ -953,7 +963,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
 
             {/* Action Buttons */}
             {activeTab !== "cashback" && activeTab !== "eligibility" && activeTab !== "items" && activeTab !== "orders" && activeTab !== "loyalty" && activeTab !== "sound" && (
-            <div className="mt-6 flex flex-col gap-3 border-t border-white/60 pt-6 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mt-4 flex flex-col gap-3 border-t border-white/60 pt-4 sm:mt-6 sm:flex-row sm:items-center sm:justify-between sm:pt-6">
               <Button
                 type="button"
                 onClick={activeTab === "system" ? handleSaveSystem : handleSaveProfile}

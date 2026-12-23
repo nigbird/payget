@@ -773,13 +773,12 @@ export function EligibleCustomersTab({ merchantId }: Props) {
   return (
     <div className="stack-y-6">
       <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-lg text-[#5b371f]">
-            <ListChecks className="h-5 w-5 text-[#754319]" />
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
+          <CardTitle className="text-lg text-[#5b371f]">
             Payment eligibility
           </CardTitle>
         </CardHeader>
-        <CardContent className="stack-y-4">
+        <CardContent className="stack-y-4 p-4 pt-0 sm:p-6 sm:pt-0">
           <p className="text-sm text-muted-foreground">
             Import a phone-number allowlist to restrict Push, Payment Link, and QR payments to only these
             customers. Once you have at least one admin-approved entry, payments to any other number will be

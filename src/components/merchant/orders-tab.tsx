@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useState, type ComponentType } from "react"
-import { BellRing, Hash, Loader2, Printer, QrCode } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Loader2, Printer } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -72,15 +72,14 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
   }
 
   return (
-    <div className="stack-y-6">
+    <div className="stack-y-4 sm:stack-y-6">
       <Card className="rounded-2xl border-white/60 bg-white/80 shadow-xs">
-        <CardHeader className="pb-2">
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <CardTitle className="text-lg text-[#5b371f]">Orders</CardTitle>
           {!canManage && <p className="text-sm text-[#754319]/70">Only an account admin can change these.</p>}
         </CardHeader>
         <CardContent className="divide-y divide-[#754319]/10 p-0">
           <SettingRow
-            icon={Hash}
             title="Table number on QR payments"
             description="Customers can add a table number when they pay."
             checked={settings.qrTableEnabled}
@@ -91,7 +90,6 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
             {settings.qrTableEnabled && <TableStickers merchantId={merchantId} merchantName={merchantName} />}
           </SettingRow>
           <SettingRow
-            icon={BellRing}
             title="New orders panel"
             description="Show QR payments at the top of the dashboard until they're served."
             checked={settings.newBadgeEnabled}
@@ -100,7 +98,6 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
             onChange={(v) => update("newBadgeEnabled", v)}
           />
           <SettingRow
-            icon={Printer}
             title="Print order button"
             description="Show a print button on each payment."
             checked={settings.printEnabled}
@@ -115,7 +112,6 @@ export function OrdersTab({ merchantId, merchantName, canManage }: Props) {
 }
 
 function SettingRow({
-  icon: Icon,
   title,
   description,
   checked,
@@ -124,7 +120,6 @@ function SettingRow({
   onChange,
   children,
 }: {
-  icon: ComponentType<{ className?: string }>
   title: string
   description: string
   checked: boolean
@@ -134,13 +129,10 @@ function SettingRow({
   children?: React.ReactNode
 }) {
   return (
-    <div className="flex gap-4 px-6 py-5">
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#f8b513]/30 bg-[#fdf6e7]">
-        <Icon className="h-5 w-5 text-[#754319]" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-4">
-          <div>
+    <div className="px-4 py-3.5 sm:px-6 sm:py-5">
+      <div className="min-w-0">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-sm font-semibold text-[#5b371f]">{title}</p>
             <p className="mt-0.5 text-xs leading-5 text-[#754319]/70">{description}</p>
           </div>
@@ -192,11 +184,8 @@ function TableStickers({ merchantId, merchantName }: { merchantId: string; merch
   }
 
   return (
-    <div className="mt-4 rounded-2xl border border-[#754319]/10 bg-[#fdfbf7] p-4">
-      <div className="flex items-center gap-2">
-        <QrCode className="h-4 w-4 text-[#754319]" />
-        <p className="text-sm font-semibold text-[#5b371f]">Table QR codes</p>
-      </div>
+    <div className="mt-3 rounded-xl border border-[#754319]/10 bg-[#fdfbf7] p-3 sm:mt-4 sm:p-4">
+      <p className="text-sm font-semibold text-[#5b371f]">Table QR codes</p>
       <p className="mt-1 text-xs leading-5 text-[#754319]/70">
         One QR per table. Customers won&apos;t need to type the table.
       </p>
@@ -207,8 +196,8 @@ function TableStickers({ merchantId, merchantName }: { merchantId: string; merch
           QR payments aren&apos;t enabled for this account yet.
         </p>
       ) : (
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-start">
-          <div className="flex-1">
+        <div className="mt-3 flex items-start gap-2">
+          <div className="min-w-0 flex-1">
             <Input
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -227,10 +216,10 @@ function TableStickers({ merchantId, merchantName }: { merchantId: string; merch
             type="button"
             onClick={handlePrint}
             disabled={printing || !!parsed.error || parsed.tables.length === 0}
-            className="h-10 rounded-xl border border-white/20 bg-linear-to-r from-[#f8b513] to-[#754319] text-white shadow-xs hover:opacity-95"
+            className="h-10 shrink-0 rounded-xl border border-white/20 bg-linear-to-r from-[#f8b513] to-[#754319] px-4 text-white shadow-xs hover:opacity-95"
           >
             {printing ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Printer className="mr-1.5 h-4 w-4" />}
-            Print stickers
+            Print
           </Button>
         </div>
       )}

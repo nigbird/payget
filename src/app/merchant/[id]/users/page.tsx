@@ -314,16 +314,16 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
   if (!merchant) return null
 
   return (
-    <div className="stack-y-6 pb-6">
-      <section className="rounded-3xl border border-white/40 bg-white/65 p-4 md:p-7 shadow-xl backdrop-blur-md">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+    <div className="stack-y-3 pb-4 md:stack-y-6 md:pb-6">
+      <section className="rounded-2xl border border-white/40 bg-white/65 p-3 shadow-md backdrop-blur-md md:rounded-3xl md:p-7 md:shadow-xl">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-4">
+          <div className="flex items-center gap-3 md:gap-4">
             <Link href={`/merchant/${id}`} className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/70 bg-white/80 hover:bg-white transition-colors">
               <ArrowLeft className="h-5 w-5 text-[#754319]" />
             </Link>
             <div>
-              <p className="text-xs uppercase tracking-[0.2em] text-[#754319]/70">Management</p>
-              <h1 className="mt-1 text-2xl md:text-3xl font-bold text-[#5b371f]">Users & Roles</h1>
+              <p className="text-[10px] uppercase tracking-[0.2em] text-[#754319]/70 md:text-xs">Management</p>
+              <h1 className="mt-0.5 text-xl font-bold text-[#5b371f] md:mt-1 md:text-3xl">Users & Roles</h1>
             </div>
           </div>
           <Button
@@ -337,7 +337,7 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
       </section>
 
       <section className="stack-y-3">
-        <div className="stack-y-3 md:hidden">
+        <div className="stack-y-2.5 md:hidden">
           {teamMembers.map((member) => (
             <Card key={`mobile-${member.id}`} className="rounded-2xl border-white/60 bg-white/85 shadow-xs">
               <CardContent className="p-4 stack-y-3">
@@ -384,9 +384,9 @@ export default function UserManagementPage({ params }: { params: Promise<{ id: s
           ))}
         </div>
 
-        <Card className="rounded-3xl border-white/60 bg-white/65 shadow-md backdrop-blur-xs overflow-hidden">
+        <Card className="hidden overflow-hidden rounded-3xl border-white/60 bg-white/65 shadow-md backdrop-blur-xs md:block">
           <CardContent className="p-0">
-            <div className="hidden overflow-x-auto md:block">
+            <div className="overflow-x-auto">
               <Table>
                 <TableHeader className="bg-white/40">
                   <TableRow className="border-white/40 hover:bg-transparent">

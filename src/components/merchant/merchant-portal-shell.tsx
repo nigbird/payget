@@ -254,7 +254,10 @@ export default function MerchantPortalShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl px-4 md:px-8 pt-5 pb-28">
+        {/* The only horizontal gutter in the portal: pages must not add their own
+            px on top of this, or mobile ends up with double margins. */}
+        <main className="mx-auto w-full min-w-0 max-w-7xl overflow-x-clip px-3 pt-3 pb-10 sm:px-4 md:px-8 md:pt-5">
+
           {isRestrictedSalesPath ? null : children}
         </main>
       </div>
