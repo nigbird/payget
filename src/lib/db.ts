@@ -14,7 +14,7 @@ import {
 
 export type MerchantStatus = 'pending' | 'branch_approved' | 'approved' | 'rejected' | 'active' | 'rejected_with_update' | 'resubmitted';
 export type TransactionStatus = 'success' | 'failed' | 'initiated' | 'pending' | 'awaiting_pin' | 'processing';
-export type PaymentMethod = 'BANK' | 'TELEBIRR' | 'MPGS' | 'YAGOUT';
+export type PaymentMethod = 'BANK' | 'TELEBIRR' | 'MPGS' | 'YAGOUT' | 'LOYALTY_REWARD';
 
 export interface MerchantDocument {
   id: string;
@@ -148,6 +148,8 @@ export interface Transaction {
     customerEmail?: string;
     initiatedById?: string;
     initiatedByName?: string;
+    /** Loyalty reward behind this record; the amounts are set for percent-off payments. */
+    loyalty?: { rewardId: string; programId: string; percent?: number; originalAmount?: number; discountAmount?: number; itemValue?: number };
     providerSharedSecret?: string;
     previousTransactionReferences?: string[];
     cbsreference?: string;
@@ -275,6 +277,8 @@ function mapTransaction(
       customerEmail?: string;
       initiatedById?: string;
       initiatedByName?: string;
+      /** Loyalty reward behind this record; the amounts are set for percent-off payments. */
+      loyalty?: { rewardId: string; programId: string; percent?: number; originalAmount?: number; discountAmount?: number; itemValue?: number };
       providerSharedSecret?: string;
       previousTransactionReferences?: string[];
       cbsreference?: string;
@@ -792,10 +796,13 @@ export const db = {
     };
   },
 
-  /** Sum/count of a merchant's successful transactions since `since`, for daily-limit checks. */
+  /**
+   * Sum/count of a merchant's successful transactions since `since`, for daily-limit checks.
+   * Loyalty reward redemptions are 0 ETB records, not payments, so they never use up a limit.
+   */
   getMerchantSuccessStatsSince: async (merchantId: string, since: Date) => {
     const result = await prisma.transaction.aggregate({
-      where: { merchantId, status: 'SUCCESS', timestamp: { gte: since } },
+      where: { merchantId, status: 'SUCCESS', timestamp: { gte: since }, paymentMethod: { not: 'LOYALTY_REWARD' } },
       _sum: { amount: true },
       _count: { _all: true },
     });

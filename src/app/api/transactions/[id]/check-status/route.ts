@@ -133,6 +133,11 @@ export async function POST(
         })
       }
 
+      if (internalStatus === "success") {
+        const { triggerLoyalty } = await import("@/lib/loyalty/processor")
+        triggerLoyalty(tx.id)
+      }
+
       await writeAuditLog({
         request,
         userId: actorUserId,

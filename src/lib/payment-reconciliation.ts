@@ -139,6 +139,10 @@ async function reconcileSingleTransaction(
 
   if (!dryRun) {
     await db.updateTransactionStatus(freshTx.id, providerStatus)
+    if (providerStatus === "success") {
+      const { triggerLoyalty } = await import("@/lib/loyalty/processor")
+      triggerLoyalty(freshTx.id)
+    }
   }
 
   return {

@@ -21,6 +21,7 @@ export type ChannelSource = { id?: string | null; origin?: string | null; paymen
 export function channelLabel(tx?: ChannelSource | null) {
   if (!tx) return ''
   if (tx.origin === 'EXTERNAL') return CHANNEL_LABELS.EXTERNAL
+  if (tx.paymentMethod === 'LOYALTY_REWARD') return 'Free (Loyalty)'
   if (tx.paymentMethod === 'BANK') return tx.id?.startsWith('qr_') ? CHANNEL_LABELS.BANK_QR : CHANNEL_LABELS.BANK_PUSH
   return CHANNEL_LABELS[tx.paymentMethod ?? ''] ?? tx.paymentMethod ?? ''
 }

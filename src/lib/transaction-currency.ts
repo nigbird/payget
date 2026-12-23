@@ -37,6 +37,8 @@ export function paymentMethodLabel(method: string | null | undefined): string {
       return "Mastercard"
     case "YAGOUT":
       return "YagoutPay"
+    case "LOYALTY_REWARD":
+      return "Free (Loyalty)"
     default:
       return method || "Unknown"
   }

@@ -252,6 +252,7 @@ model Merchant {
   items                     MerchantItem[]
   soundDevices              SoundDevice[]
   accountChangeRequests     MerchantAccountChangeRequest[]
+  loyaltyPrograms           LoyaltyProgram[]
 }
 
 enum CashbackMode {
@@ -783,6 +784,10 @@ enum PaymentMethod {
   TELEBIRR
   MPGS
   YAGOUT
+  /// A loyalty reward redeemed at the till: a 0 ETB record, not a payment.
+  /// Created already SUCCESS by the redeem API; never pushed, settled,
+  /// reconciled or counted towards limits. See lib/loyalty.
+  LOYALTY_REWARD
 }
 
 enum TransactionOrigin {
@@ -1027,4 +1032,165 @@ model MerchantAccountChangeRequest {
 
   @@index([merchantId, status])
   @@index([status])
+}
+
+enum LoyaltyProgramStatus {
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum LoyaltyGoalType {
+  /// N visit days in a row. Days in closedWeekdays never break a run.
+  CONSECUTIVE_DAYS
+  /// N visit days in total, in any order, inside the current cycle.
+  VISIT_DAYS
+}
+
+enum LoyaltyRewardType {
+  /// A catalog item given free, recorded as a 0 ETB LOYALTY_REWARD transaction.
+  FREE_ITEM
+  /// A percentage off one normal payment.
+  PERCENT_DISCOUNT
+}
+
+enum LoyaltyRewardStatus {
+  AVAILABLE
+  REDEEMED
+  EXPIRED
+  CANCELLED
+}
+
+/// A merchant's own customer loyalty program, e.g. "pay on 10 days in a row,
+/// get one free item". Configured by the merchant's account admin; no money
+/// moves — the reward is an item the merchant gives at the till. A merchant
+/// has at most one ACTIVE program at a time (enforced by the settings API).
+model LoyaltyProgram {
+  id                      String               @id @default(cuid())
+  merchantId              String
+  merchant                Merchant             @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name                    String
+  goalType                LoyaltyGoalType      @default(CONSECUTIVE_DAYS)
+  /// Visit days needed for one reward.
+  targetVisits            Int
+  /// A payment below this amount (ETB) is not a visit. Null: any amount.
+  minAmount               Float?
+  /// Weekdays the merchant is closed (0 = Sunday … 6 = Saturday, Addis Ababa).
+  closedWeekdays          Int[]
+  rewardType              LoyaltyRewardType    @default(FREE_ITEM)
+  /// PERCENT_DISCOUNT only: percent off (1–99) and an optional ETB cap.
+  discountPercent         Float?
+  maxDiscount             Float?
+  /// FREE_ITEM only: any active ETB item can be chosen, including ones added
+  /// later; rewardItemIds is then empty.
+  rewardAnyItem           Boolean              @default(false)
+  /// FREE_ITEM only: MerchantItem ids the customer may choose from (ETB items only).
+  rewardItemIds           String[]
+  /// Text the customer once when this many visits are left. Null: no such SMS.
+  /// The SMS for earning a reward is always sent.
+  notifyWhenRemaining     Int?
+  /// Days an earned reward stays usable. Null: never expires.
+  rewardValidDays         Int?
+  /// Whether the day a reward is redeemed also counts as a visit.
+  redemptionCountsAsVisit Boolean              @default(false)
+  status                  LoyaltyProgramStatus @default(ACTIVE)
+  /// Only payments made at or after this moment count (set on each activation).
+  activatedAt             DateTime             @default(now())
+  createdById             String
+  createdByName           String?
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
+  progress                LoyaltyProgress[]
+  visits                  LoyaltyVisit[]
+  rewards                 LoyaltyReward[]
+
+  @@index([merchantId, status])
+}
+
+/// One customer's standing in one program. customerKey is the normalized phone
+/// ("phone:2519…") or, failing that, the payer account ("acct:…").
+/// currentCount is recomputed from LoyaltyVisit rows on every visit, so late or
+/// out-of-order settlements can't corrupt it.
+model LoyaltyProgress {
+  id              String          @id @default(cuid())
+  programId       String
+  program         LoyaltyProgram  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  merchantId      String
+  customerKey     String
+  customerPhone   String?
+  customerAccount String?
+  /// Cycle number; increases by one each time a reward is earned.
+  cycle           Int             @default(1)
+  /// Addis Ababa date key (YYYY-MM-DD) the current cycle starts on.
+  cycleStartDate  String
+  currentCount    Int             @default(0)
+  /// Addis Ababa date key of the latest visit in the current cycle.
+  lastVisitDate   String?
+  totalVisits     Int             @default(0)
+  rewardsEarned   Int             @default(0)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  visits          LoyaltyVisit[]
+  rewards         LoyaltyReward[]
+
+  @@unique([programId, customerKey])
+  @@index([merchantId, programId, currentCount])
+}
+
+/// One counted visit day. The two unique keys make counting idempotent: a
+/// settlement that fires twice, or a second payment the same day, adds nothing.
+model LoyaltyVisit {
+  id                   String          @id @default(cuid())
+  programId            String
+  program              LoyaltyProgram  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  merchantId           String
+  progressId           String
+  progress             LoyaltyProgress @relation(fields: [progressId], references: [id], onDelete: Cascade)
+  paymentTransactionId String          @unique
+  /// Addis Ababa date key of the payment.
+  visitDate            String
+  cycle                Int
+  amount               Float
+  createdAt            DateTime        @default(now())
+
+  @@unique([progressId, visitDate])
+  @@index([progressId, cycle])
+}
+
+/// An earned reward. A PERCENT_DISCOUNT reward is used when the payment it was
+/// applied to succeeds; redeemedTransactionId is that payment. Redeeming a
+/// FREE_ITEM reward creates a 0 ETB Transaction with paymentMethod
+/// LOYALTY_REWARD (redeemedTransactionId); the AVAILABLE → REDEEMED move is a
+/// conditional update, so one reward can never be redeemed twice.
+model LoyaltyReward {
+  id                    String              @id @default(cuid())
+  programId             String
+  program               LoyaltyProgram      @relation(fields: [programId], references: [id], onDelete: Cascade)
+  merchantId            String
+  progressId            String
+  progress              LoyaltyProgress     @relation(fields: [progressId], references: [id], onDelete: Cascade)
+  customerKey           String
+  /// The cycle this reward completed; unique with progressId so a cycle pays once.
+  cycle                 Int
+  status                LoyaltyRewardStatus @default(AVAILABLE)
+  earnedAt              DateTime            @default(now())
+  earnedTransactionId   String
+  /// What was earned, copied from the program so later edits don't change it.
+  rewardType            LoyaltyRewardType   @default(FREE_ITEM)
+  discountPercent       Float?
+  maxDiscount           Float?
+  expiresAt             DateTime?
+  redeemedAt            DateTime?
+  redeemedTransactionId String?             @unique
+  redeemedById          String?
+  redeemedByName        String?
+  /// What was given and its value in ETB (the item's price, or the amount taken
+  /// off), for the merchant's cost report.
+  itemName              String?
+  itemValue             Float?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@unique([progressId, cycle])
+  @@index([merchantId, status])
 }

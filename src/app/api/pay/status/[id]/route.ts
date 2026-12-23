@@ -72,6 +72,11 @@ export async function GET(
         })
       }
 
+      if (resolved === "success") {
+        const { triggerLoyalty } = await import("@/lib/loyalty/processor")
+        triggerLoyalty(tx.id)
+      }
+
       return NextResponse.json({ status: resolved })
     }
 

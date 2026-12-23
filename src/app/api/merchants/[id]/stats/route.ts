@@ -53,6 +53,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       FROM "Transaction"
       WHERE "merchantId" = ${id} AND "timestamp" >= ${prevFrom}::timestamptz AT TIME ZONE 'UTC'
         AND "timestamp" < ${to}::timestamptz AT TIME ZONE 'UTC'
+        -- Loyalty reward redemptions are 0 ETB records, not sales.
+        AND "paymentMethod"::text <> 'LOYALTY_REWARD'
       GROUP BY 1, 2, 3, 4, 5, 6, 7`
 
     const visible = groups

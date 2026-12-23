@@ -121,4 +121,12 @@ export async function runPostSettlementEffects(transactionId: string, source: Se
       err
     )
   })
+
+  const { processLoyaltyForSettlement } = await import("@/lib/loyalty/processor")
+  void processLoyaltyForSettlement(transactionId).catch((err) => {
+    console.error(
+      `[settlement] Loyalty processing failed for tx ${transactionId} (source: ${source}):`,
+      err
+    )
+  })
 }

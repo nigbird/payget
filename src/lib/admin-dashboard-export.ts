@@ -150,6 +150,7 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   TELEBIRR: "telebirr",
   MPGS: "Card (MPGS)",
   YAGOUT: "YagoutPay",
+  LOYALTY_REWARD: "Free (Loyalty)",
 }
 
 export const ORIGIN_LABELS: Record<string, string> = {

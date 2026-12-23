@@ -8,6 +8,7 @@ import { withMerchantSecret, encryptMerchantSecretAtRest, requiresRewrap } from 
 import { auditSecurityEvent } from "@/lib/request-security"
 import { checkPaymentEligibility } from "@/lib/payment-eligibility"
 import { itemCurrencyForMethod } from "@/lib/transaction-currency"
+import { quoteDiscountReward, type DiscountQuote } from "@/lib/loyalty/discount"
 
 export const PaymentInitiateSchema = z
   .object({
@@ -30,6 +31,11 @@ export const PaymentInitiateSchema = z
     payerAccount: z.string().optional(),
     // Optional hint from merchant; gateway overwrites the final reference.
     transactionReferenceHint: z.string().optional(),
+    /**
+     * Percent-off loyalty reward to apply (portal push payments only). `amount`
+     * is then the full bill; the server works out what the customer pays.
+     */
+    loyaltyRewardId: z.string().min(1).max(64).optional(),
     // Optional cart snapshot from the merchant's item catalog, for the transactions item filter.
     items: z
       .array(
@@ -103,7 +109,11 @@ function extractKidFromJwe(token: string): string | null {
   }
 }
 
-export async function createGatewayTransactionAndToken(input: PaymentInitiate, options?: { initiatedBy?: InitiatedBy }) {
+export async function createGatewayTransactionAndToken(
+  requested: PaymentInitiate,
+  options?: { initiatedBy?: InitiatedBy; allowLoyaltyReward?: boolean }
+) {
+  let input = requested
   const merchant = await db.getMerchantByIdLean(input.merchantId, { includeSecret: true })
   if (!merchant) return { ok: false as const, error: "Merchant not found" }
   if (merchant.status !== "approved" && merchant.status !== "active") return { ok: false as const, error: "Merchant account is not active" }
@@ -117,6 +127,26 @@ export async function createGatewayTransactionAndToken(input: PaymentInitiate, o
   if (input.method !== "MPGS") {
     const eligibility = await checkPaymentEligibility(input.merchantId, input.userCredentials.phone ?? "")
     if (!eligibility.eligible) return { ok: false as const, error: eligibility.error }
+  }
+
+  // From here on input.amount is what the customer pays: the limits, the saved
+  // transaction, the token and the push all use the reduced amount.
+  let discount: DiscountQuote | null = null
+  if (input.loyaltyRewardId) {
+    if (!options?.allowLoyaltyReward || input.method !== "BANK") {
+      return { ok: false as const, error: "A loyalty reward can only be used with a Nib account push payment" }
+    }
+    const result = await quoteDiscountReward({
+      merchantId: input.merchantId,
+      phone: input.userCredentials.phone,
+      amount: input.amount,
+      items: input.items,
+      rewardId: input.loyaltyRewardId,
+    })
+    if (!result.ok) return { ok: false as const, error: result.error }
+    discount = result.quote
+    // The reward is found by the push phone; the payment must be recorded under it too.
+    if (discount) input = { ...input, amount: discount.amount, payerPhone: input.userCredentials.phone }
   }
 
   // Amount limit checks (mirrors legacy /api/pay route semantics).
@@ -172,6 +202,17 @@ export async function createGatewayTransactionAndToken(input: PaymentInitiate, o
       ...(input.customerEmail ? { customerEmail: input.customerEmail.trim() } : {}),
       initiatedById: options?.initiatedBy?.id,
       initiatedByName: options?.initiatedBy?.name ?? undefined,
+      ...(discount
+        ? {
+            loyalty: {
+              rewardId: discount.rewardId,
+              programId: discount.programId,
+              percent: discount.percent,
+              originalAmount: discount.originalAmount,
+              discountAmount: discount.discountAmount,
+            },
+          }
+        : {}),
       link: {
         expiresAt,
         status: "PENDING"

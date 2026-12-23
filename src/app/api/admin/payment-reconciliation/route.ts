@@ -134,7 +134,8 @@ export async function GET(request: Request) {
       : status === 'ALL'
         ? undefined
         : { in: [...UNRESOLVED_STATUSES] };
-    const where: any = { ...(channelWhere ?? { paymentMethod: { not: 'MPGS' } }) };
+    // Loyalty reward redemptions are 0 ETB records with no bank receipt: nothing to reconcile.
+    const where: any = { ...(channelWhere ?? { paymentMethod: { notIn: ['MPGS', 'LOYALTY_REWARD'] } }) };
     if (statusFilter) where.status = statusFilter;
 
     if (merchantId) {

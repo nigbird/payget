@@ -39,6 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { DateRangePicker, formatDateRange } from "@/components/ui/date-range-picker"
 import { useToast } from "@/hooks/use-toast"
+import { LoyaltyDiscountNote } from "@/components/merchant/loyalty-discount"
 import { Slider } from "@/components/ui/slider"
 import { cn } from "@/lib/utils"
 import { useAuth } from "@/lib/auth-context"
@@ -463,7 +464,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
   /** Only the methods this merchant has actually been paid through, in a fixed order. */
   const paymentMethodOptions = useMemo(() => {
     const used = new Set(transactions.map((tx) => tx.paymentMethod))
-    return (["BANK", "MPGS", "YAGOUT", "TELEBIRR"] as const)
+    return (["BANK", "MPGS", "YAGOUT", "TELEBIRR", "LOYALTY_REWARD"] as const)
       .filter((method) => used.has(method))
       .map((method) => ({ value: method, label: paymentMethodLabel(method) }))
   }, [transactions])
@@ -1036,6 +1037,7 @@ export default function MerchantTransactionsPage({ params }: { params: Promise<{
                         <div className="flex items-center gap-2 mb-0.5">
                           <span className="text-sm font-black text-slate-900 truncate">
                             {formatAmount(tx.amount, currencyOf(tx))}
+                            <LoyaltyDiscountNote loyalty={tx.userCredentials?.loyalty} />
                           </span>
                           <Badge className={cn(
                             "text-[9px] uppercase tracking-wider font-bold h-4 px-1.5 rounded-md border-0 whitespace-nowrap",

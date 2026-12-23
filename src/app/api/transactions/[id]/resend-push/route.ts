@@ -50,6 +50,24 @@ export async function POST(
       return NextResponse.json({ error: "Transaction not found" }, { status: 404 })
     }
 
+    // A redeemed loyalty reward is a 0 ETB record, not a payment: there is nothing to push.
+    if (tx.paymentMethod === "LOYALTY_REWARD") {
+      return NextResponse.json({ error: "A loyalty reward cannot be pushed for payment" }, { status: 400 })
+    }
+    // A paid transaction must never be pushed again: it would ask the customer
+    // to pay twice and move the record back to awaiting_pin.
+    if (tx.status === "success") {
+      await writeAuditLog({
+        request,
+        userId: actorUserId,
+        action: "TRANSACTION_RESEND_PUSH",
+        entityType: "TRANSACTION",
+        entityId: tx.id,
+        newValue: { result: "failed", reason: "ALREADY_PAID" },
+      })
+      return NextResponse.json({ error: "This transaction is already paid" }, { status: 409 })
+    }
+
     const merchant = await db.getMerchantById(tx.merchantId)
     if (!merchant) {
       await writeAuditLog({

@@ -130,7 +130,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized: Session or valid signature required' }, { status: 401 })
     }
 
-    const result = await createGatewayTransactionAndToken(paymentInput, { initiatedBy })
+    const result = await createGatewayTransactionAndToken(paymentInput, {
+      initiatedBy,
+      allowLoyaltyReward: !!sessionUser,
+    })
 
     if (!result.ok) {
       const status =
@@ -226,6 +229,7 @@ export async function POST(request: Request) {
         transactionId: result.tx.id,
         transactionReference: result.transactionReference,
         amount: result.tx.amount,
+        loyalty: result.tx.userCredentials.loyalty,
         itemsReceived: paymentInput.items ?? null,
         itemsPersisted: result.itemsPersisted,
       },
@@ -235,6 +239,7 @@ export async function POST(request: Request) {
       transactionId: result.tx.id,
       transactionReference: result.transactionReference,
       status: "awaiting_pin",
+      amount: result.tx.amount,
       ussdInitiatedTo: result.tx.userCredentials.phone,
       message: providerResponse.details || "Push payment request initiated successfully.",
     })

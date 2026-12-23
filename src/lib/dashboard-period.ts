@@ -108,12 +108,16 @@ export function parseTransactionFilters(params: URLSearchParams) {
   const paymentMethod =
     rawMethod && (Object.values(PaymentMethod) as string[]).includes(rawMethod) ? (rawMethod as PaymentMethod) : null
 
+  // Loyalty reward redemptions are 0 ETB records, not sales: left out of every
+  // count and total unless that method is asked for by name.
   const where: Prisma.TransactionWhereInput = {
     ...(merchantId ? { merchantId } : {}),
-    ...(paymentMethod ? { paymentMethod } : {}),
+    paymentMethod: paymentMethod ?? { not: "LOYALTY_REWARD" },
   }
   const sql = Prisma.sql`${merchantId ? Prisma.sql`AND "merchantId" = ${merchantId}` : Prisma.empty} ${
-    paymentMethod ? Prisma.sql`AND "paymentMethod"::text = ${paymentMethod}` : Prisma.empty
+    paymentMethod
+      ? Prisma.sql`AND "paymentMethod"::text = ${paymentMethod}`
+      : Prisma.sql`AND "paymentMethod"::text <> 'LOYALTY_REWARD'`
   }`
   return { merchantId, paymentMethod, where, sql }
 }

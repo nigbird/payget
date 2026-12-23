@@ -73,6 +73,8 @@ import { useToast } from "@/hooks/use-toast"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { PrintOrderButton } from "@/components/merchant/print-order-button"
 import { NewOrdersPanel } from "@/components/merchant/new-orders-panel"
+import { LoyaltyPanel } from "@/components/merchant/loyalty-panel"
+import { LoyaltyDiscountLine, LoyaltyDiscountNote, useLoyaltyQuote } from "@/components/merchant/loyalty-discount"
 import { NEW_ORDERS_MAX_MINUTES, orderSettingsFromMerchant } from "@/lib/order-settings"
 import { isQrCustomerTransaction } from "@/lib/transaction-initiator"
 import { playOrderChime, unlockOrderChime } from "@/lib/order-chime"
@@ -113,6 +115,8 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   const [lastRequestDetails, setLastRequestDetails] = useState<{
     amount: string
     phone: string
+    /** Set when a loyalty reward was applied: resending asks for the same discount on the full bill. */
+    reward?: { rewardId: string; billAmount: string }
   } | null>(null)
   const [generatedResult, setGeneratedResult] = useState<{
     paymentUrl?: string
@@ -137,6 +141,22 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
     [allCatalogItems, cartCurrency]
   )
   const [cart, setCart] = useState<CartLine[]>([])
+  const loyaltyItems = useMemo(
+    () => cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty })),
+    [cart]
+  )
+  const [rewardApplied, setRewardApplied] = useState(false)
+  // Applying a reward is per customer and per payment, never carried to the next one.
+  useEffect(() => {
+    setRewardApplied(false)
+  }, [requestForm.payerPhone, requestForm.method])
+  const loyalty = useLoyaltyQuote({
+    merchantId: id,
+    enabled: requestForm.method === "BANK" && isRequestPanelOpen,
+    phone: requestForm.payerPhone,
+    amount: requestForm.amount,
+    items: loyaltyItems,
+  })
   const [showItemPicker, setShowItemPicker] = useState(false)
   const [itemSearch, setItemSearch] = useState("")
   const [itemPickerStyle, setItemPickerStyle] = useState<React.CSSProperties | null>(null)
@@ -621,6 +641,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                 title: "Payment Successful",
                 description: "The customer completed authorization on their phone.",
               })
+              setRewardApplied(false)
               setRequestForm((prev) => ({ ...prev, amount: "", description: "" }))
               setCart([])
               setItemSearch("")
@@ -858,7 +879,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
     }
   }
 
-  const handleRequestPayment = async (mode: "push" | "link", retryData?: { amount: string; phone: string }) => {
+  const handleRequestPayment = async (mode: "push" | "link", retryData?: { amount: string; phone: string; rewardId?: string }) => {
     if (isFormLocked && !(mode === "push" && isSuccessModalOpen)) return
 
     const amount = retryData?.amount || requestForm.amount
@@ -906,6 +927,20 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
       return
     }
 
+    // A reward can only go with a push. Never send the full bill when the
+    // screen says a reward is applied.
+    const rewardOn = !retryData && rewardApplied && requestForm.method === "BANK"
+    if (rewardOn && (mode === "link" || !loyalty.quote)) {
+      toast({
+        variant: "destructive",
+        title: mode === "link" ? "Reward can't be used with a link" : "Reward not ready",
+        description:
+          mode === "link" ? "Use Push Payment, or remove the reward first." : "Wait for the discounted amount, or remove the reward.",
+      })
+      return
+    }
+    const rewardId = retryData ? retryData.rewardId : rewardOn ? loyalty.quote?.rewardId : undefined
+
     setLastMode(mode)
     setGeneratedResult(null)
     if (mode === "push") {
@@ -935,6 +970,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         timestamp,
         method: requestForm.method,
         payerPhone: phone,
+        ...(rewardId ? { loyaltyRewardId: rewardId } : {}),
         ...(requestForm.method === "YAGOUT" && yagoutEmail ? { customerEmail: yagoutEmail } : {}),
         items:
           cart.length > 0
@@ -963,7 +999,11 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
 
       await refreshTransactions()
 
-      setLastRequestDetails({ amount, phone })
+      setLastRequestDetails({
+        amount: rewardId && typeof data?.amount === "number" ? String(data.amount) : amount,
+        phone,
+        ...(rewardId ? { reward: { rewardId, billAmount: amount } } : {}),
+      })
 
       if (mode === "push") {
         const transactionReference = data?.transactionReference as string | undefined
@@ -1673,6 +1713,16 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                   }}
                 />
               </div>
+              {requestForm.method === "BANK" && (
+                <LoyaltyDiscountLine
+                  quote={loyalty.quote}
+                  error={loyalty.error}
+                  loading={loyalty.loading}
+                  applied={rewardApplied}
+                  disabled={isFormLocked}
+                  onAppliedChange={setRewardApplied}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -1961,6 +2011,8 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         />
       )}
 
+      <LoyaltyPanel merchantId={id} refreshKey={salesSignature} onRedeemed={refreshTransactions} />
+
       <section className="mt-4 grid grid-cols-1 gap-4">
         <Card className="rounded-3xl border-amber-200/30 bg-white/80 shadow-xl backdrop-blur-xs">
           <CardContent className="p-4 sm:p-5">
@@ -1987,6 +2039,7 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                   <div className="text-left sm:text-right flex items-center gap-3">
                     <div>
                       <p className="font-semibold text-[#5b371f]">{formatAmount(tx.amount, transactionCurrency(tx, merchant))}</p>
+                      <LoyaltyDiscountNote loyalty={tx.userCredentials?.loyalty} />
                       <Badge
                         variant="outline"
                         className={`mt-1 whitespace-nowrap text-[10px] capitalize ${
@@ -2371,8 +2424,9 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                     disabled={paymentFlowPhase === "push_submitting"}
                     onClick={() =>
                       handleRequestPayment("push", {
-                        amount: lastRequestDetails?.amount || "",
+                        amount: lastRequestDetails?.reward?.billAmount || lastRequestDetails?.amount || "",
                         phone: lastRequestDetails?.phone || "",
+                        rewardId: lastRequestDetails?.reward?.rewardId,
                       })
                     }
                     className="button-honey-solid w-full h-10 rounded-xl shadow-md flex items-center justify-center gap-2 transition-all text-xs font-bold"

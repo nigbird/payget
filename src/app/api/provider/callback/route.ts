@@ -391,6 +391,10 @@ export async function POST(request: Request) {
       void processRewardsForSettlement(tx.id).catch((rewardErr) => {
         console.error("[rewards] Settlement processing failed:", rewardErr);
       });
+      const { processLoyaltyForSettlement } = await import("@/lib/loyalty/processor");
+      void processLoyaltyForSettlement(tx.id).catch((loyaltyErr) => {
+        console.error("[loyalty] Settlement processing failed:", loyaltyErr);
+      });
     }
     
     const merchant = await db.getMerchantByIdLean(tx.merchantId);
