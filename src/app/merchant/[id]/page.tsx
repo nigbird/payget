@@ -765,6 +765,48 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
     setIsSuccessModalOpen(true)
   }, [loading, transactions, toast])
 
+  // YagoutPay can confirm a few seconds after the customer is back, so ask for
+  // the result while the modal is waiting rather than rely on the webhook alone.
+  const awaitedYagoutReference =
+    isSuccessModalOpen &&
+    generatedResult?.method === "YAGOUT" &&
+    currentTxStatus !== "success" &&
+    currentTxStatus !== "failed"
+      ? generatedResult.transactionReference
+      : undefined
+  useEffect(() => {
+    if (!awaitedYagoutReference) return
+    let stopped = false
+    let checksLeft = 60
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const check = async () => {
+      try {
+        const res = await fetch("/api/payments/yagout/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ merchantId: id, transactionReference: awaitedYagoutReference }),
+        })
+        const data = res.ok ? await res.json() : null
+        if (!stopped && (data?.status === "success" || data?.status === "failed")) {
+          setCurrentTxStatus(data.status)
+          await refreshTransactions()
+          return
+        }
+      } catch (err) {
+        console.error("YagoutPay status check error:", err)
+      }
+      checksLeft -= 1
+      if (!stopped && checksLeft > 0) timer = setTimeout(check, 5000)
+    }
+
+    timer = setTimeout(check, 3000)
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [awaitedYagoutReference, id, refreshTransactions])
+
   // Keep an open Yagout result in step with the dashboard's own polling, in
   // case the return arrived before the settlement had been written.
   const isYagoutResult = generatedResult?.method === "YAGOUT"
@@ -834,8 +876,8 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
   const isLinkSubmitting = paymentFlowPhase === "link_submitting"
   // MPGS is a hosted-checkout method: link only, no USSD push.
   const isMpgs = requestForm.method === "MPGS"
-  // Hosted like MPGS, but Yagout marks both email and mobile mandatory, so this
-  // one collects the pair. Link-only: there is no USSD push to send.
+  // Hosted like MPGS, but this one collects the customer's phone, which cashback
+  // and eligibility need. Link-only: there is no USSD push to send.
   const isYagout = requestForm.method === "YAGOUT"
 
   const handleRequestPanelOpenChange = (open: boolean) => {
@@ -915,18 +957,6 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
       return
     }
 
-    // Email is optional for Yagout — the server fills a default when it is
-    // blank — but a malformed one would be rejected, so catch it here.
-    const yagoutEmail = requestForm.customerEmail.trim()
-    if (requestForm.method === "YAGOUT" && yagoutEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(yagoutEmail)) {
-      toast({
-        variant: "destructive",
-        title: "Invalid Email",
-        description: "Enter a valid customer email address, or leave it blank.",
-      })
-      return
-    }
-
     // A reward can only go with a push. Never send the full bill when the
     // screen says a reward is applied.
     const rewardOn = !retryData && rewardApplied && requestForm.method === "BANK"
@@ -971,7 +1001,6 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
         method: requestForm.method,
         payerPhone: phone,
         ...(rewardId ? { loyaltyRewardId: rewardId } : {}),
-        ...(requestForm.method === "YAGOUT" && yagoutEmail ? { customerEmail: yagoutEmail } : {}),
         items:
           cart.length > 0
             ? cart.map((line) => ({ itemId: line.itemId, name: line.name, price: line.price, quantity: line.qty }))
@@ -1027,48 +1056,9 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
 
       const linkTransactionReference = data?.transactionReference as string | undefined
 
-      // Yagout is paid on the spot: POST the signed fields straight to Yagout's
-      // checkout (it accepts only a browser form POST, never a plain redirect).
-      // The phase stays locked so the button cannot fire twice mid-navigation.
+      // Yagout is paid on the spot, in this browser. The phase stays locked so the
+      // button cannot fire twice mid-navigation.
       if (requestForm.method === "YAGOUT") {
-        const yagoutForm = data?.yagoutForm as
-          | { postUrl?: string; meId?: string; merchantRequest?: string; hash?: string }
-          | undefined
-        if (yagoutForm?.postUrl && yagoutForm.meId && yagoutForm.merchantRequest && yagoutForm.hash) {
-          const form = document.createElement("form")
-          form.method = "POST"
-          form.action = yagoutForm.postUrl
-          form.enctype = "application/x-www-form-urlencoded"
-          const fields: Record<string, string> = {
-            me_id: yagoutForm.meId,
-            merchant_request: yagoutForm.merchantRequest,
-            hash: yagoutForm.hash,
-          }
-          for (const [name, value] of Object.entries(fields)) {
-            const input = document.createElement("input")
-            input.type = "hidden"
-            input.name = name
-            input.value = value
-            form.appendChild(input)
-          }
-          // A blocked submit throws nothing, so without this the button would
-          // spin forever. The CSP violation event is the only signal we get.
-          const onBlocked = (e: SecurityPolicyViolationEvent) => {
-            if (e.effectiveDirective !== "form-action") return
-            document.removeEventListener("securitypolicyviolation", onBlocked)
-            form.remove()
-            setPaymentFlowPhase("idle")
-            toast({
-              variant: "destructive",
-              title: "Checkout Blocked",
-              description: "The browser blocked the redirect to YagoutPay. Please contact support.",
-            })
-          }
-          document.addEventListener("securitypolicyviolation", onBlocked)
-          document.body.appendChild(form)
-          form.submit()
-          return
-        }
         const yagoutUrl = data?.paymentUrl as string | undefined
         if (yagoutUrl) {
           window.location.assign(yagoutUrl)
@@ -1429,31 +1419,6 @@ export default function MerchantDashboard({ params }: { params: Promise<{ id: st
                 </div>
               </RadioGroup>
             </div>
-
-            {isYagout && (
-              <div className="stack-y-1.5">
-                <Label htmlFor="yagoutEmail" className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Customer Email <span className="font-medium normal-case tracking-normal text-slate-400">(optional)</span>
-                </Label>
-                <div className="relative group transition-all duration-200">
-                  <Mail className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 group-focus-within:text-slate-600 transition-colors" />
-                  <Input
-                    id="yagoutEmail"
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    placeholder="customer@example.com"
-                    className="h-10 rounded-lg border-slate-200 bg-white pl-9 text-sm focus-visible:ring-slate-200 focus-visible:border-slate-300 transition-all shadow-xs"
-                    disabled={isFormLocked}
-                    value={requestForm.customerEmail}
-                    onChange={(e) => setRequestForm({ ...requestForm, customerEmail: e.target.value })}
-                  />
-                </div>
-                <p className="text-[9px] text-slate-400 leading-tight">
-                  Leave blank if the customer has no email.
-                </p>
-              </div>
-            )}
 
             {isMpgs ? (
               <div className="stack-y-1.5">

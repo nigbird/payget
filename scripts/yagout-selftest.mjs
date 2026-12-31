@@ -1,302 +1,186 @@
 /**
- * Locks our YagoutPay wire format against the worked example in the integration
- * document, and (optionally) against Yagout's own encryption API.
+ * Checks the YagoutPay client, webhook verification and outcome rules against a
+ * fake API. Needs no database, keys or network:
  *
  *   node scripts/yagout-selftest.mjs
  *
- * To additionally verify our ciphertext is byte-identical to theirs — the only
- * proof that matters, because the sample ciphertexts printed in the document do
- * NOT decrypt with the key the document publishes:
+ * With sandbox keys in the environment it also opens and reads back one real
+ * sandbox session:
  *
- *   YAGOUTPAY_MERCHANT_ID=... YAGOUTPAY_ENCRYPTION_KEY=... \
- *   YAGOUTPAY_ENCRYPT_URL=https://uatcheckout.yagoutpay.com/ms-transaction-core-1-0/othersRedirection/encryption \
- *   node scripts/yagout-selftest.mjs
+ *   YAGOUTPAY_PUBLISHABLE_KEY=yp_pk_test_... YAGOUTPAY_SECRET_KEY=yp_sk_test_... \
+ *   node scripts/yagout-selftest.mjs --sandbox
  */
 
-import { createHash } from "crypto"
+import { createHmac } from "node:crypto"
+import assert from "node:assert/strict"
 import {
-  encryptYagout,
-  decryptYagout,
-  yagoutHash,
-  isValidYagoutKey,
-} from "../src/lib/yagout-crypto.ts"
-import { buildHostedMerchantRequest, parseTxnResponse, isSuccessfulTxnResponse } from "../src/lib/yagout-request.ts"
+  createYagoutSession,
+  getYagoutSession,
+  isYagoutCheckoutUrl,
+  normalizeYagoutPhone,
+  yagoutModeOf,
+  YagoutApiError,
+} from "../src/lib/yagout-api.ts"
+import { decideYagoutOutcome, referenceFromYagoutRequestId, yagoutRequestId } from "../src/lib/yagout-outcome.ts"
+import { verifyYagoutWebhook } from "../src/lib/yagout-webhook.ts"
 
 let failures = 0
-
-function check(label, actual, expected) {
-  const ok = actual === expected
-  if (!ok) failures++
-  console.log(`${ok ? "PASS" : "FAIL"}  ${label}`)
-  if (!ok) {
-    console.log(`        expected: ${JSON.stringify(expected)}`)
-    console.log(`        actual:   ${JSON.stringify(actual)}`)
-  }
-}
-
-function checkTrue(label, actual) {
-  check(label, actual, true)
-}
-
-// ---------------------------------------------------------------------------
-// 1. Request framing, against document page 11
-// ---------------------------------------------------------------------------
-
-const SAMPLE_URL = "http://localhost/YagoutPay/transaction//Response.php"
-
-// The document's own sample. Note it leaves email/mobile blank even though the
-// spec marks both mandatory, so we build with them filled and swap the customer
-// section back before comparing — every other section stays byte-exact.
-const DOC_SAMPLE =
-  "yagout|202505060003|49340|1|ETH|ETB|SALE|" +
-  `${SAMPLE_URL}|${SAMPLE_URL}|WEB` +
-  "~|||~||||~||||Y~||||~||||||~||~~||||"
-
-const built = buildHostedMerchantRequest({
-  txn: {
-    agId: "yagout",
-    meId: "202505060003",
-    orderNo: "49340",
-    amount: "1",
-    country: "ETH",
-    currency: "ETB",
-    txnType: "SALE",
-    successUrl: SAMPLE_URL,
-    failureUrl: SAMPLE_URL,
-    channel: "WEB",
-  },
-  cust: {
-    emailId: "payer@example.com",
-    mobileNo: "251900000000",
-    isLoggedIn: "Y",
-  },
-})
-
-const sections = built.split("~")
-check("nine sections", sections.length, 9)
-
-const widths = sections.map((s) => s.split("|").length)
-check("section widths", widths.join(","), "10,4,5,5,5,7,3,1,5")
-
-// Swap our populated customer section for the document's blank one.
-const normalised = sections.map((s, i) => (i === 3 ? "||||Y" : s)).join("~")
-check("reproduces document sample byte for byte", normalised, DOC_SAMPLE)
-
-// ---------------------------------------------------------------------------
-// 2. Framing guard
-// ---------------------------------------------------------------------------
-
-let guarded = false
-try {
-  buildHostedMerchantRequest({
-    txn: {
-      agId: "yagout",
-      meId: "202505060003",
-      orderNo: "order1",
-      amount: "1.00",
-      country: "ETH",
-      currency: "ETB",
-      txnType: "SALE",
-      successUrl: SAMPLE_URL,
-      failureUrl: SAMPLE_URL,
-      channel: "WEB",
-    },
-    cust: {
-      custName: "Abebe | Bikila",
-      emailId: "payer@example.com",
-      mobileNo: "251900000000",
-      isLoggedIn: "Y",
-    },
-  })
-} catch {
-  guarded = true
-}
-checkTrue("rejects a pipe inside a field value", guarded)
-
-let missingCaught = false
-try {
-  buildHostedMerchantRequest({
-    txn: {
-      agId: "yagout",
-      meId: "202505060003",
-      orderNo: "order1",
-      amount: "1.00",
-      country: "ETH",
-      currency: "ETB",
-      txnType: "SALE",
-      successUrl: SAMPLE_URL,
-      failureUrl: SAMPLE_URL,
-      channel: "WEB",
-    },
-    cust: { emailId: "", mobileNo: "", isLoggedIn: "Y" },
-  })
-} catch {
-  missingCaught = true
-}
-checkTrue("rejects missing mandatory email/mobile", missingCaught)
-
-// ---------------------------------------------------------------------------
-// 3. Crypto round-trip and hash shape
-// ---------------------------------------------------------------------------
-
-const DOC_KEY = "SjgTPThS1TWrD06ElFjRC3BoIgOXEh/xJ2IC+k+tVVM="
-
-check("round-trips the sample request", decryptYagout(encryptYagout(DOC_SAMPLE, DOC_KEY), DOC_KEY), DOC_SAMPLE)
-check("round-trips a block-aligned string", decryptYagout(encryptYagout("0123456789abcdef", DOC_KEY), DOC_KEY), "0123456789abcdef")
-check("round-trips an empty string", decryptYagout(encryptYagout("", DOC_KEY), DOC_KEY), "")
-
-let badKeyCaught = false
-try {
-  encryptYagout("x", Buffer.from("too short").toString("base64"))
-} catch {
-  badKeyCaught = true
-}
-checkTrue("rejects a key that is not 32 bytes", badKeyCaught)
-
-// A 64-char hex digest under PKCS#7 is exactly 5 AES blocks. This is the
-// measurement that told us the digest is hex-encoded before encryption rather
-// than hashed raw, which would be 48 bytes.
-const hash = yagoutHash(
-  { meId: "202505060003", orderNo: "49340", amount: "1", country: "ETH", currency: "ETB" },
-  DOC_KEY
-)
-check("hash is 80 bytes (5 AES blocks)", Buffer.from(hash, "base64").length, 80)
-check("hash decrypts to a 64-char hex digest", /^[0-9a-f]{64}$/.test(decryptYagout(hash, DOC_KEY)), true)
-
-// The admin config screen rejects a bad key at entry rather than letting it
-// surface as an opaque gateway rejection on the first real payment.
-checkTrue("accepts the documented key shape", isValidYagoutKey(DOC_KEY))
-checkTrue("accepts any 32-byte key", isValidYagoutKey(Buffer.alloc(32).toString("base64")))
-checkTrue("rejects a truncated key", !isValidYagoutKey("SjgTPThS1TWrD06ElFjRC3BoIgOXEh"))
-checkTrue("rejects a 16-byte key", !isValidYagoutKey(Buffer.alloc(16).toString("base64")))
-checkTrue("rejects an empty key", !isValidYagoutKey(""))
-
-// ---------------------------------------------------------------------------
-// 4. Response parsing, against document page 14
-// ---------------------------------------------------------------------------
-
-const DOC_RESPONSE =
-  "yagout|202505060003|56212|1.00|ETH|ETB|2025-04-30|09:56:23|2058501746006825776|" +
-  "AG_20250430_70701b7a0bffdb44a880|Successful|0|Successful"
-
-const parsed = parseTxnResponse(DOC_RESPONSE)
-check("parses order number", parsed.orderNo, "56212")
-check("parses amount", parsed.amount, "1.00")
-check("parses gateway reference", parsed.pgRef, "AG_20250430_70701b7a0bffdb44a880")
-check("parses status", parsed.status, "Successful")
-checkTrue("recognises success", isSuccessfulTxnResponse(parsed))
-checkTrue(
-  "a Successful word with a non-zero code is not success",
-  !isSuccessfulTxnResponse({ ...parsed, resCode: "1" })
-)
-checkTrue("a truncated response does not throw", typeof parseTxnResponse("yagout|202505060003").status === "string")
-
-// ---------------------------------------------------------------------------
-// 5. Full cycle — exactly what the link route and return handler do
-// ---------------------------------------------------------------------------
-
-const ORDER_NO = "refk3j2h1g8d"
-const AMOUNT = "150.00"
-
-// Outbound, as the link route builds it.
-const outboundPlain = buildHostedMerchantRequest({
-  txn: {
-    agId: "yagout",
-    meId: "202505060003",
-    orderNo: ORDER_NO,
-    amount: AMOUNT,
-    country: "ETH",
-    currency: "ETB",
-    txnType: "SALE",
-    successUrl: "https://merchant.example.com/api/payments/yagout/return/success",
-    failureUrl: "https://merchant.example.com/api/payments/yagout/return/failure",
-    channel: "WEB",
-  },
-  cust: { emailId: "payer@example.com", mobileNo: "251900000000", isLoggedIn: "Y" },
-})
-
-const merchantRequest = encryptYagout(outboundPlain, DOC_KEY)
-const outboundHash = yagoutHash(
-  { meId: "202505060003", orderNo: ORDER_NO, amount: AMOUNT, country: "ETH", currency: "ETB" },
-  DOC_KEY
-)
-
-check("outbound request survives the wire", decryptYagout(merchantRequest, DOC_KEY), outboundPlain)
-check(
-  "the hash covers the amount actually sent",
-  decryptYagout(outboundHash, DOC_KEY),
-  createHash("sha256").update(`202505060003~${ORDER_NO}~${AMOUNT}~ETH~ETB`).digest("hex")
-)
-
-// Inbound, as the return handler reads it.
-const inboundPlain =
-  `yagout|202505060003|${ORDER_NO}|${AMOUNT}|ETH|ETB|2026-09-23|11:04:02|` +
-  "2058701746715046364|AG_20260923_abc123|Successful|0|Successful"
-
-const inbound = parseTxnResponse(decryptYagout(encryptYagout(inboundPlain, DOC_KEY), DOC_KEY))
-check("inbound correlates on the order we sent", inbound.orderNo, ORDER_NO)
-check("inbound amount matches what we raised", inbound.amount, AMOUNT)
-checkTrue("inbound is recognised as paid", isSuccessfulTxnResponse(inbound))
-
-// A wrong key must fail closed rather than yielding usable plaintext — this is
-// what makes the return post authentic, since only Yagout and we hold the key.
-const OTHER_KEY = Buffer.alloc(32, 7).toString("base64")
-let wrongKeyRejected = false
-try {
-  const out = decryptYagout(merchantRequest, OTHER_KEY)
-  wrongKeyRejected = out !== outboundPlain
-} catch {
-  wrongKeyRejected = true
-}
-checkTrue("a foreign key cannot read our payload", wrongKeyRejected)
-
-// ---------------------------------------------------------------------------
-// 6. Optional: parity with Yagout's own encryption API
-// ---------------------------------------------------------------------------
-
-const liveUrl = process.env.YAGOUTPAY_ENCRYPT_URL?.trim()
-const liveKey = process.env.YAGOUTPAY_ENCRYPTION_KEY?.trim()
-const liveMeId = process.env.YAGOUTPAY_MERCHANT_ID?.trim()
-
-if (liveUrl && liveKey && liveMeId) {
-  const probe = JSON.stringify({ me_id: liveMeId, amount: "100" })
-  console.log("\nChecking ciphertext parity against Yagout's encryption API...")
+async function test(label, run) {
   try {
-    const res = await fetch(liveUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/text", me_id: liveMeId },
-      body: probe,
-    })
-    const text = await res.text()
-    let theirs
-    try {
-      theirs = (JSON.parse(text).Response ?? "").trim()
-    } catch {
-      theirs = ""
-    }
-
-    if (!theirs) {
-      failures++
-      console.log(`FAIL  encryption API returned no ciphertext (HTTP ${res.status}): ${text.slice(0, 200)}`)
-    } else {
-      check("our ciphertext matches Yagout's", encryptYagout(probe, liveKey), theirs)
-      check("we can decrypt Yagout's ciphertext", decryptYagout(theirs, liveKey), probe)
-    }
+    await run()
+    console.log(`PASS  ${label}`)
   } catch (error) {
     failures++
-    console.log(`FAIL  could not reach the encryption API: ${error.message}`)
+    console.log(`FAIL  ${label}\n      ${error.message}`)
   }
-} else {
-  console.log(
-    "\nSKIP  ciphertext parity — set YAGOUTPAY_ENCRYPT_URL, YAGOUTPAY_MERCHANT_ID and YAGOUTPAY_ENCRYPTION_KEY to run it."
-  )
-  console.log("      Until this passes, treat our ciphertext as unverified: the document's own")
-  console.log("      sample ciphertexts do not decrypt with the key the document publishes.")
 }
 
-console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) failed.`)
+const realFetch = globalThis.fetch
+const keys = (n) => ({ publishableKey: `yp_pk_test_${n}`, secretKey: `yp_sk_test_${n}` })
+const json = (status, body) => new Response(JSON.stringify(body), { status })
+const session = (over = {}) => ({
+  sessionId: "cs_1", requestId: "refabc", amount: 250, currency: "ETB", status: "open",
+  checkoutUrl: "https://portal.yagoutpay.com/checkout/cs_1?t=x", ...over,
+})
+const urls = { successUrl: "https://a.et/s", failUrl: "https://a.et/f", cancelUrl: "https://a.et/c" }
 
-// Set the code and let the event loop drain rather than calling process.exit():
-// an immediate exit while Node is still tearing down the TypeScript loader
-// trips a libuv assertion on Windows and reports a bogus status.
-process.exitCode = failures === 0 ? 0 : 1
+/** Answers token requests itself and passes the rest to `handler`. */
+function fakeApi(handler) {
+  const calls = { token: 0, api: [] }
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith("/auth/token")) {
+      calls.token++
+      return json(200, { token_type: "Bearer", access_token: `tok${calls.token}`, expires_in: 3600 })
+    }
+    calls.api.push({ url, ...init })
+    return handler(calls.api.length, url, init)
+  }
+  return calls
+}
+
+await test("keys choose the environment, and mixed or malformed keys are refused", () => {
+  assert.equal(yagoutModeOf(keys("a")), "sandbox")
+  assert.equal(yagoutModeOf({ publishableKey: "yp_pk_live_a", secretKey: "yp_sk_live_a" }), "live")
+  assert.equal(yagoutModeOf({ publishableKey: "yp_pk_live_a", secretKey: "yp_sk_test_a" }), null)
+  assert.equal(yagoutModeOf({ publishableKey: "202505060003", secretKey: "x" }), null)
+})
+
+await test("phone numbers become the documented local form", () => {
+  for (const phone of ["0912345678", "912345678", "251912345678", "+251 912-345-678"]) {
+    assert.equal(normalizeYagoutPhone(phone), "0912345678")
+  }
+  assert.equal(normalizeYagoutPhone("12345"), null)
+})
+
+await test("a session is created with the documented request, sharing one token", async () => {
+  const calls = fakeApi(() => json(201, { success: true, data: session() }))
+  const input = { requestId: "refabc", amount: 250.004, customerPhone: "251912345678", description: "Tea", ...urls }
+  const [created] = await Promise.all([createYagoutSession(keys("b"), input), createYagoutSession(keys("b"), input)])
+  assert.equal(created.checkoutUrl, session().checkoutUrl)
+  assert.equal(calls.token, 1)
+  assert.equal(calls.api[0].url, "https://portal.yagoutpay.com/api/sandbox/v1/checkout/sessions")
+  assert.equal(calls.api[0].headers.Authorization, "Bearer tok1")
+  assert.deepEqual(JSON.parse(calls.api[0].body), {
+    requestId: "refabc", amount: 250, description: "Tea", customerPhone: "0912345678", ...urls,
+  })
+})
+
+await test("a rejected token is renewed once", async () => {
+  const calls = fakeApi((n) => (n === 1 ? json(401, { error: "unauthorized" }) : json(200, { data: session() })))
+  assert.equal((await getYagoutSession(keys("c"), "refabc")).status, "open")
+  assert.equal(calls.token, 2)
+})
+
+await test("a session that keeps being refused fails without looping", async () => {
+  const calls = fakeApi(() => json(401, { error: "unauthorized" }))
+  await assert.rejects(getYagoutSession(keys("d"), "refabc"), YagoutApiError)
+  assert.equal(calls.api.length, 2)
+})
+
+await test("an unknown session is null, but an outage is an error", async () => {
+  fakeApi(() => json(404, { success: false, error: "not_found" }))
+  assert.equal(await getYagoutSession(keys("e"), "refabc"), null)
+  fakeApi(() => new Response("<html>", { status: 502 }))
+  await assert.rejects(getYagoutSession(keys("e"), "refabc"), { httpStatus: 502 })
+  fakeApi(() => new Response("<html>", { status: 200 }))
+  await assert.rejects(getYagoutSession(keys("e"), "refabc"), { code: "unexpected_response" })
+})
+
+await test("customers are only ever sent to a YagoutPay https page", () => {
+  assert.equal(isYagoutCheckoutUrl("https://portal.yagoutpay.com/checkout/cs_1"), true)
+  assert.equal(isYagoutCheckoutUrl("http://portal.yagoutpay.com/checkout/cs_1"), false)
+  assert.equal(isYagoutCheckoutUrl("https://yagoutpay.com.evil.et/"), false)
+  assert.equal(isYagoutCheckoutUrl(null), false)
+})
+
+await test("webhook signatures: valid passes; tampered, stale, unsigned and wrong-secret fail", () => {
+  const now = 1_800_000_000_000
+  const body = '{"type":"payment.succeeded"}'
+  const sign = (t, secret = "whsec_a") =>
+    `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`
+  assert.equal(verifyYagoutWebhook(body, sign(now / 1000), "whsec_a", now), true)
+  assert.equal(verifyYagoutWebhook(body + " ", sign(now / 1000), "whsec_a", now), false)
+  assert.equal(verifyYagoutWebhook(body, sign(now / 1000 - 301), "whsec_a", now), false)
+  assert.equal(verifyYagoutWebhook(body, sign(now / 1000, "whsec_b"), "whsec_a", now), false)
+  assert.equal(verifyYagoutWebhook(body, null, "whsec_a", now), false)
+  assert.equal(verifyYagoutWebhook(body, sign(now / 1000, ""), "", now), false)
+  assert.equal(verifyYagoutWebhook(body, `t=${now / 1000},v1=zz`, "whsec_a", now), false)
+})
+
+await test("requestIds map back to the transaction reference", () => {
+  assert.equal(yagoutRequestId("ref123abc45", 1), "ref123abc45")
+  assert.equal(yagoutRequestId("ref123abc45", 3), "ref123abc45-3")
+  assert.equal(referenceFromYagoutRequestId("ref123abc45"), "ref123abc45")
+  assert.equal(referenceFromYagoutRequestId("ref123abc45-3"), "ref123abc45")
+})
+
+const decide = (over, sessionOver) =>
+  decideYagoutOutcome({
+    txStatus: "initiated", txAmount: 250, latestRequestId: "refabc", nowMs: 1000,
+    linkExpiresAt: new Date(2000).toISOString(), session: session(sessionOver), ...over,
+  })
+const completed = { status: "completed" }
+
+await test("outcome rules", () => {
+  assert.equal(decide({}, completed).action, "settle")
+  assert.equal(decide({ txStatus: "failed" }, completed).action, "settle")
+  assert.equal(decide({}, { ...completed, amount: 249 }).reason, "AMOUNT_MISMATCH")
+  assert.equal(decide({}, { ...completed, amount: null }).reason, "AMOUNT_MISMATCH")
+  assert.equal(decide({}, { ...completed, currency: "USD" }).reason, "CURRENCY_MISMATCH")
+  assert.equal(decide({ txStatus: "success", settledRequestId: "refabc" }, completed).action, "none")
+  assert.equal(decide({ txStatus: "success", settledRequestId: "refabc-2" }, completed).action, "duplicate")
+  assert.equal(decide({ txStatus: "success" }, { status: "failed" }).action, "none")
+  assert.equal(decide({}, { status: "failed" }).action, "fail")
+  assert.equal(decide({}, { status: "cancelled" }).action, "fail")
+  assert.equal(decide({ latestRequestId: "refabc-2" }, { status: "failed" }).action, "none")
+  assert.equal(decide({ latestRequestId: "refabc-2" }, completed).action, "settle")
+  assert.equal(decide({}, { status: "expired" }).action, "none")
+  assert.equal(decide({ nowMs: 3000 }, { status: "expired" }).action, "fail")
+  assert.equal(decide({}, { status: "pending" }).action, "none")
+  assert.equal(decide({}, { status: "something_new" }).action, "none")
+})
+
+globalThis.fetch = realFetch
+if (process.argv.includes("--sandbox")) {
+  const credentials = {
+    publishableKey: process.env.YAGOUTPAY_PUBLISHABLE_KEY?.trim() ?? "",
+    secretKey: process.env.YAGOUTPAY_SECRET_KEY?.trim() ?? "",
+  }
+  await test("sandbox: create a session, reuse it, read it back", async () => {
+    assert.equal(yagoutModeOf(credentials), "sandbox", "set yp_pk_test_ and yp_sk_test_ keys")
+    const requestId = `selftest${Date.now().toString(36)}`
+    const input = {
+      requestId, amount: 1, customerPhone: "0912345678",
+      successUrl: "https://example.com/s", failUrl: "https://example.com/f", cancelUrl: "https://example.com/c",
+    }
+    const created = await createYagoutSession(credentials, input)
+    assert.equal(isYagoutCheckoutUrl(created.checkoutUrl), true)
+    assert.equal((await createYagoutSession(credentials, input)).sessionId, created.sessionId)
+    const read = await getYagoutSession(credentials, requestId)
+    assert.deepEqual([read.requestId, read.amount, read.currency, read.status], [requestId, 1, "ETB", "open"])
+    assert.equal(await getYagoutSession(credentials, `${requestId}-none`), null)
+  })
+}
+
+console.log(failures ? `\n${failures} failed` : "\nAll passed")
+process.exit(failures ? 1 : 0)

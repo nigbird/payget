@@ -3,7 +3,7 @@ import { z } from "zod"
 import { db } from "@/lib/db"
 import { requireAuthUser, userHasPermission } from "@/lib/request-auth"
 import { requireCsrf } from "@/lib/request-security"
-import { resolveYagoutConfigForMerchant, type YagoutConfig } from "@/lib/yagout-client"
+import { resolveYagoutConfigForMerchant } from "@/lib/yagout-client"
 import {
   appBaseUrlFor,
   checkYagoutConfig,
@@ -17,13 +17,13 @@ import {
  *
  * With an empty body it checks what this merchant's payments would actually use
  * (their own profile, or the platform fallback). With form values it checks
- * those before they are saved; a blank key reuses the stored one.
+ * those before they are saved; a blank secret reuses the stored one.
  */
 
 const VerifySchema = z.object({
-  yagoutMeId: z.string().trim().max(20).optional(),
-  yagoutEncryptionKey: z.string().trim().max(200).optional(),
-  yagoutPostUrl: z.string().trim().max(500).optional(),
+  yagoutPublishableKey: z.string().trim().max(200).optional(),
+  yagoutSecretKey: z.string().trim().max(200).optional(),
+  yagoutWebhookSecret: z.string().trim().max(200).optional(),
 })
 
 export async function POST(
@@ -50,16 +50,16 @@ export async function POST(
   }
   const form = parsed.data
 
-  let config: YagoutConfig
+  let config: Parameters<typeof checkYagoutConfig>[0]
   let source: ConfigCheckReport["source"]
 
-  if (form.yagoutMeId) {
-    const fromForm = yagoutConfigFromForm({ ...form, yagoutMeId: form.yagoutMeId }, stored.yagoutEncryptionKey)
+  if (form.yagoutPublishableKey) {
+    const fromForm = yagoutConfigFromForm({ ...form, yagoutPublishableKey: form.yagoutPublishableKey }, stored)
     if (!fromForm) {
       return NextResponse.json({
         status: "fail",
         source: "form",
-        checks: [{ label: "Encryption key", status: "fail", detail: "Enter the encryption key to test these credentials." }],
+        checks: [{ label: "Secret key", status: "fail", detail: "Enter the secret key to test these credentials." }],
       } satisfies ConfigCheckReport)
     }
     config = fromForm
@@ -78,7 +78,7 @@ export async function POST(
         }],
       } satisfies ConfigCheckReport)
     }
-    source = stored.yagoutMeId && stored.yagoutEncryptionKey ? "merchant" : "platform"
+    source = stored.yagoutPublishableKey && stored.yagoutSecretKey ? "merchant" : "platform"
   }
 
   const checks = await checkYagoutConfig(config, appBaseUrlFor(request))

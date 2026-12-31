@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import type { YagoutAttempt } from '@/lib/yagout-outcome';
 import {
   MerchantStatus as PrismaMerchantStatus,
   TransactionStatus as PrismaTransactionStatus,
@@ -52,11 +53,12 @@ export interface Merchant {
   mpgsPassword?: string | null;
   mpgsBaseUrl?: string | null;
   mpgsCurrency?: string | null;
-  /** This merchant's own YagoutPay merchant id (me_id), if they have their own Yagout account. */
-  yagoutMeId?: string | null;
+  /** This merchant's own YagoutPay publishable key, if they have their own account. */
+  yagoutPublishableKey?: string | null;
   /** Encrypted at rest; only present when includeSecret is passed, like jweSecret. */
-  yagoutEncryptionKey?: string | null;
-  yagoutPostUrl?: string | null;
+  yagoutSecretKey?: string | null;
+  /** Encrypted at rest; only present when includeSecret is passed, like jweSecret. */
+  yagoutWebhookSecret?: string | null;
   accountNumber: string;
   dailyLimit: number;
   transactionLimit: number;
@@ -116,6 +118,31 @@ export interface OrderPrintInfo {
   servedByName?: string | null;
 }
 
+/** YagoutPay details of a payment, stored under userCredentials.yagout. */
+export type YagoutPaymentDetails = {
+  /** "platform" or a merchant id: the YagoutPay account the payment was raised under. */
+  account?: string;
+  currency?: string;
+  /** Checkout sessions opened for this payment, oldest first. */
+  attempts?: YagoutAttempt[];
+  /** requestId of the session that was paid. */
+  settledRequestId?: string;
+  /** Other sessions the customer also paid; each needs refunding. */
+  duplicateRequestIds?: string[];
+  /** Paid, but for a different amount or currency than requested. */
+  heldForReview?: boolean;
+  /** YagoutPay session id, the reference to quote to their support. */
+  pgRef?: string | null;
+  /** Bank or wallet the customer paid with. */
+  pgName?: string | null;
+  status?: string;
+  gatewayAmount?: number | string | null;
+  gatewayCurrency?: string | null;
+  settledAt?: string;
+  /** Payments made through the retired form-post API carry further fields. */
+  [key: string]: unknown;
+};
+
 export interface Transaction {
   id: string;
   merchantId: string;
@@ -169,30 +196,7 @@ export interface Transaction {
       gatewayCurrency?: string | null;
       [key: string]: unknown;
     };
-    /** YagoutPay order metadata, written when the hosted hand-off is prepared. */
-    yagout?: {
-      /** order_no as sent to Yagout — the only key correlating their response back to us,
-       *  because their return URLs cannot carry a query string. */
-      orderNo?: string;
-      /** The exact amount string that was hashed and sent; re-hashing a different
-       *  formatting of the same number produces a signature Yagout rejects. */
-      amount?: string;
-      currency?: string;
-      country?: string;
-      /** me_id of the Yagout account the order was raised under; a return post
-       *  is only applied if it decrypted under this account's key. */
-      meId?: string;
-      /** Gateway reference (pg_ref) — the one to quote to Yagout when reconciling. */
-      pgRef?: string | null;
-      /** Aggregator reference (ag_ref). */
-      agRef?: string | null;
-      status?: string;
-      resCode?: string;
-      resMessage?: string;
-      /** Set once a return POST has been applied, so a replayed post is a no-op. */
-      settledAt?: string;
-      [key: string]: unknown;
-    };
+    yagout?: YagoutPaymentDetails;
   };
   paymentMethod: PaymentMethod;
 }
@@ -230,13 +234,14 @@ function mapMerchant(
   options?: { includeSecret?: boolean }
 ): Merchant {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { password, passwordResetToken, passwordResetExpires, jweSecret, mpgsPassword, yagoutEncryptionKey, ...safeMerchant } = m;
+  const { password, passwordResetToken, passwordResetExpires, jweSecret, mpgsPassword, yagoutSecretKey, yagoutWebhookSecret, yagoutEncryptionKey, ...safeMerchant } = m;
 
   return {
     ...safeMerchant,
     jweSecret: options?.includeSecret ? m.jweSecret : "",
     mpgsPassword: options?.includeSecret ? (m as any).mpgsPassword ?? null : undefined,
-    yagoutEncryptionKey: options?.includeSecret ? (m as any).yagoutEncryptionKey ?? null : undefined,
+    yagoutSecretKey: options?.includeSecret ? yagoutSecretKey ?? null : undefined,
+    yagoutWebhookSecret: options?.includeSecret ? yagoutWebhookSecret ?? null : undefined,
     status: mapMerchantStatus(m.status),
     createdAt: m.createdAt.toISOString(),
     passwordResetExpires: (m as any).passwordResetExpires ? (m as any).passwordResetExpires.toISOString() : null,
@@ -291,20 +296,7 @@ function mapTransaction(
         gatewayCurrency?: string | null;
         [key: string]: unknown;
       };
-      yagout?: {
-        orderNo?: string;
-        amount?: string;
-        currency?: string;
-        country?: string;
-        meId?: string;
-        pgRef?: string | null;
-        agRef?: string | null;
-        status?: string;
-        resCode?: string;
-        resMessage?: string;
-        settledAt?: string;
-        [key: string]: unknown;
-      };
+      yagout?: YagoutPaymentDetails;
       link?: {
         expiresAt: string;
         status: 'PENDING' | 'USED' | 'EXPIRED';
@@ -603,37 +595,11 @@ export const db = {
     });
   },
 
-  /**
-   * Finds the merchant configured with a given Yagout me_id. A Yagout return
-   * post identifies itself only by me_id, so this is how the decryption key is
-   * located before anything in the body can be read.
-   *
-   * findFirst rather than findUnique: me_id is not constrained unique, and two
-   * merchants sharing one would necessarily share its key, so either row
-   * resolves the same key.
-   */
-  findMerchantByYagoutMeId: async (meId: string) => {
-    const trimmed = meId.trim()
-    if (!trimmed) return null
-    return prisma.merchant.findFirst({
-      where: { yagoutMeId: trimmed },
-      select: { id: true, yagoutMeId: true, yagoutEncryptionKey: true, yagoutPostUrl: true },
-    });
-  },
-
-  /** Every merchant holding its own Yagout credentials — for identifying a return post that arrives without me_id. */
-  listMerchantsWithYagoutKeys: async () => {
-    return prisma.merchant.findMany({
-      where: { yagoutMeId: { not: null }, yagoutEncryptionKey: { not: null } },
-      select: { id: true, yagoutMeId: true, yagoutEncryptionKey: true },
-    });
-  },
-
   /** Narrow select for resolving a merchant's own YagoutPay credentials — never pulls jweSecret or other unrelated secrets. */
   getMerchantYagoutCredentials: async (id: string) => {
     return prisma.merchant.findUnique({
       where: { id },
-      select: { yagoutMeId: true, yagoutEncryptionKey: true, yagoutPostUrl: true },
+      select: { yagoutPublishableKey: true, yagoutSecretKey: true, yagoutWebhookSecret: true },
     });
   },
 

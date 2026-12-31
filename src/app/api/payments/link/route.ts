@@ -18,15 +18,8 @@ import {
   positiveEnvNumber,
   resolveMpgsConfigForMerchant,
 } from "@/lib/mpgs-client"
-import { resolveYagoutConfigForMerchant, resolveYagoutCustomerEmail, yagoutReturnUrls } from "@/lib/yagout-client"
-import { encryptYagout, yagoutHash } from "@/lib/yagout-crypto"
-import {
-  buildHostedMerchantRequest,
-  YAGOUT_CHANNEL_WEB,
-  YAGOUT_COUNTRY,
-  YAGOUT_CURRENCY,
-  YAGOUT_TXN_TYPE,
-} from "@/lib/yagout-request"
+import { resolveYagoutConfigForMerchant } from "@/lib/yagout-client"
+import { YAGOUT_CURRENCY } from "@/lib/yagout-outcome"
 
 export async function POST(request: Request) {
   let actorUserId: string | null = null
@@ -227,19 +220,12 @@ export async function POST(request: Request) {
     if (paymentInput.method === "YAGOUT") {
       const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || new URL(request.url).origin).replace(/\/$/, "")
 
-      // order_no is specified alphanumeric, and it is the only key correlating
-      // Yagout's response back to us, so the transaction reference is used
-      // as-is rather than given a prefix that could carry a hyphen.
-      const orderNo = result.transactionReference
-
-      // The same string is hashed and sent. Formatting it once and reusing it
-      // is the point: a hash over "1" against a request carrying "1.00" is
-      // rejected by the gateway with nothing to indicate why.
-      const amount = result.tx.amount.toFixed(2)
-
       let config
       try {
         config = await resolveYagoutConfigForMerchant(paymentInput.merchantId)
+        if (!baseUrl.startsWith("https://")) {
+          throw new Error(`YagoutPay only returns customers to https URLs, but NEXT_PUBLIC_BASE_URL is ${baseUrl}`)
+        }
       } catch (configError) {
         console.error("[YAGOUT] Configuration missing:", configError)
         await writeAuditLog({
@@ -259,83 +245,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "YagoutPay is not configured." }, { status: 503 })
       }
 
-      const customerEmail = resolveYagoutCustomerEmail(paymentInput.customerEmail)
-      if (!customerEmail) {
-        console.error("[YAGOUT] No customer email and YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL is not set")
-        await writeAuditLog({
-          request,
-          userId: actorUserId,
-          action: "PAYMENT_LINK_CREATE",
-          entityType: "TRANSACTION",
-          entityId: result.tx.id,
-          newValue: {
-            result: "failed",
-            reason: "YAGOUT_DEFAULT_EMAIL_NOT_CONFIGURED",
-            paymentMethod: "YAGOUT",
-            merchantId: paymentInput.merchantId,
-            transactionReference: result.transactionReference,
-          },
-        })
-        return NextResponse.json(
-          { error: "YagoutPay needs a customer email. Enter one, or ask support to configure a default." },
-          { status: 503 }
-        )
-      }
-
-      const { successUrl, failureUrl } = yagoutReturnUrls(baseUrl)
-
-      let merchantRequest: string
-      let hash: string
-      try {
-        const plaintext = buildHostedMerchantRequest({
-          txn: {
-            agId: config.aggregatorId,
-            meId: config.meId,
-            orderNo,
-            amount,
-            country: YAGOUT_COUNTRY,
-            currency: YAGOUT_CURRENCY,
-            txnType: YAGOUT_TXN_TYPE,
-            successUrl,
-            failureUrl,
-            channel: YAGOUT_CHANNEL_WEB,
-          },
-          cust: {
-            emailId: customerEmail,
-            mobileNo: paymentInput.userCredentials.phone ?? "",
-            isLoggedIn: "Y",
-          },
-        })
-
-        merchantRequest = encryptYagout(plaintext, config.encryptionKey)
-        hash = yagoutHash(
-          { meId: config.meId, orderNo, amount, country: YAGOUT_COUNTRY, currency: YAGOUT_CURRENCY },
-          config.encryptionKey
-        )
-      } catch (buildError: any) {
-        // A framing character in a free-text field, or a malformed key. Both
-        // would otherwise reach the gateway as an opaque rejection.
-        console.error("[YAGOUT] Could not build the request:", buildError)
-        await writeAuditLog({
-          request,
-          userId: actorUserId,
-          action: "PAYMENT_LINK_CREATE",
-          entityType: "TRANSACTION",
-          entityId: result.tx.id,
-          newValue: {
-            result: "failed",
-            reason: "YAGOUT_REQUEST_INVALID",
-            detail: buildError?.message,
-            merchantId: paymentInput.merchantId,
-            transactionReference: result.transactionReference,
-          },
-        })
-        return NextResponse.json({ error: buildError?.message || "Could not build the Yagout request." }, { status: 400 })
-      }
-
-      // The form fields are stored rather than rebuilt when the customer opens
-      // the hand-off page: rebuilding could produce a different hash if any
-      // input changed in between, and the stored pair is what Yagout accepted.
+      // The checkout session itself is opened when the link is; see openYagoutCheckout.
       const handoffExpiresAt = new Date(
         Date.now() + positiveEnvNumber(process.env.YAGOUTPAY_LINK_EXPIRY_MINUTES, 60) * 60_000
       ).toISOString()
@@ -344,14 +254,8 @@ export async function POST(request: Request) {
         userCredentials: {
           ...result.tx.userCredentials,
           yagout: {
-            orderNo,
-            amount,
+            account: config.account,
             currency: YAGOUT_CURRENCY,
-            country: YAGOUT_COUNTRY,
-            meId: config.meId,
-            postUrl: config.postUrl,
-            merchantRequest,
-            hash,
             createdAt: new Date().toISOString(),
           },
           link: {
@@ -377,8 +281,7 @@ export async function POST(request: Request) {
           transactionId: result.tx.id,
           transactionReference: result.transactionReference,
           amount: result.tx.amount,
-          orderNo,
-          meId: config.meId,
+          yagoutAccount: config.account,
         },
       })
 
@@ -386,20 +289,8 @@ export async function POST(request: Request) {
         transactionId: result.tx.id,
         transactionReference: result.transactionReference,
         status: "initiated",
-        // Our own hand-off page, not Yagout's: the gateway only accepts a
-        // browser form POST from a whitelisted domain, so there is no URL we
-        // could send the customer to directly. Kept as a fallback link.
+        // Our own page, which opens a YagoutPay session and redirects to it.
         paymentUrl: `${baseUrl}/pay/yagout/${result.token}`,
-        // The signed form fields, so the merchant portal can POST straight to
-        // Yagout's checkout without the hand-off page in between. They are
-        // already encrypted and hashed; the hand-off page renders the same.
-        yagoutForm: {
-          postUrl: config.postUrl,
-          meId: config.meId,
-          merchantRequest,
-          hash,
-        },
-        orderNo,
       })
     }
 

@@ -19,6 +19,9 @@ export type SettlementSource =
   | "admin_status_check"
   | "manual_ft_reconciliation"
   | "yagout_return"
+  | "yagout_webhook"
+  | "yagout_status_check"
+  | "yagout_checkout"
   | "inbound_credit"
 
 export type SettlementResult =

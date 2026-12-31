@@ -100,7 +100,7 @@ export async function proxy(req: NextRequest) {
     worker-src 'self';
     object-src 'none';
     base-uri 'self';
-    form-action 'self' https://*.yagoutpay.com;
+    form-action 'self';
     frame-ancestors 'none';
     block-all-mixed-content;
     upgrade-insecure-requests;

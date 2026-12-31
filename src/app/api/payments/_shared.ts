@@ -7,6 +7,7 @@ import { encryptPayload, PaymentPayloadSchema, type PaymentPayload, decryptPaylo
 import { withMerchantSecret, encryptMerchantSecretAtRest, requiresRewrap } from "@/lib/merchant-secret"
 import { auditSecurityEvent } from "@/lib/request-security"
 import { checkPaymentEligibility } from "@/lib/payment-eligibility"
+import { YAGOUT_MIN_AMOUNT } from "@/lib/yagout-api"
 import { itemCurrencyForMethod } from "@/lib/transaction-currency"
 import { quoteDiscountReward, type DiscountQuote } from "@/lib/loyalty/discount"
 
@@ -23,7 +24,7 @@ export const PaymentInitiateSchema = z
     serviceDescription: z.string().min(1),
     timestamp: z.string().min(1),
     method: z.enum(["BANK", "TELEBIRR", "MPGS", "YAGOUT"]).default("BANK"),
-    /** Where the MPGS payment link is emailed. Required for MPGS, optional for YAGOUT. */
+    /** Where the MPGS payment link is emailed. Required for MPGS. */
     customerEmail: z.string().email().optional(),
     /** MPGS only: also email the generated link to customerEmail. */
     sendEmail: z.boolean().optional(),
@@ -61,10 +62,16 @@ export const PaymentInitiateSchema = z
       return
     }
 
-    // Yagout marks both email_id and mobile_no mandatory. The phone must come
-    // from the merchant; a missing email is filled from
-    // YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL when the request is built.
+    // YagoutPay itself can do without the phone, but the eligibility list and
+    // cashback are both keyed on it.
     if (data.method === "YAGOUT") {
+      if (data.amount < YAGOUT_MIN_AMOUNT) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["amount"],
+          message: `YagoutPay payments must be at least ${YAGOUT_MIN_AMOUNT} ETB`,
+        })
+      }
       if (!data.userCredentials.phone?.trim()) {
         ctx.addIssue({
           code: "custom",

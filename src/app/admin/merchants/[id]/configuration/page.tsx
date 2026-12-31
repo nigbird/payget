@@ -139,14 +139,11 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
   // they fall back to the platform's shared one.
   const [yagoutConfig, setYagoutConfig] = useState<{
     configured: boolean
-    yagoutMeId: string | null
-    yagoutPostUrl: string | null
+    yagoutPublishableKey: string | null
+    webhookConfigured: boolean
+    webhookUrl: string
   } | null>(null)
-  const [yagoutForm, setYagoutForm] = useState({
-    yagoutMeId: "",
-    yagoutEncryptionKey: "",
-    yagoutPostUrl: "",
-  })
+  const [yagoutForm, setYagoutForm] = useState({ yagoutPublishableKey: "", yagoutSecretKey: "", yagoutWebhookSecret: "" })
   const [isSavingYagout, setIsSavingYagout] = useState(false)
   const [isClearingYagout, setIsClearingYagout] = useState(false)
   const [showClearYagoutConfirm, setShowClearYagoutConfirm] = useState(false)
@@ -196,11 +193,11 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
       if (yagoutRes.ok) {
         const data = await yagoutRes.json()
         setYagoutConfig(data)
-        // The key is never returned by the API, so the field always starts blank.
+        // Secrets are never returned by the API, so those fields always start blank.
         setYagoutForm({
-          yagoutMeId: data.yagoutMeId ?? "",
-          yagoutEncryptionKey: "",
-          yagoutPostUrl: data.yagoutPostUrl ?? "",
+          yagoutPublishableKey: data.yagoutPublishableKey ?? "",
+          yagoutSecretKey: "",
+          yagoutWebhookSecret: "",
         })
       }
     } catch (error) {
@@ -259,14 +256,14 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
 
   const handleTestYagoutConfig = () => {
     const edited =
-      yagoutForm.yagoutEncryptionKey.trim() !== "" ||
-      yagoutForm.yagoutMeId.trim() !== (yagoutConfig?.yagoutMeId ?? "") ||
-      yagoutForm.yagoutPostUrl.trim() !== (yagoutConfig?.yagoutPostUrl ?? "")
-    const values = edited && yagoutForm.yagoutMeId.trim()
+      yagoutForm.yagoutSecretKey.trim() !== "" ||
+      yagoutForm.yagoutWebhookSecret.trim() !== "" ||
+      yagoutForm.yagoutPublishableKey.trim() !== (yagoutConfig?.yagoutPublishableKey ?? "")
+    const values = edited && yagoutForm.yagoutPublishableKey.trim()
       ? {
-          yagoutMeId: yagoutForm.yagoutMeId.trim(),
-          yagoutEncryptionKey: yagoutForm.yagoutEncryptionKey.trim(),
-          yagoutPostUrl: yagoutForm.yagoutPostUrl.trim(),
+          yagoutPublishableKey: yagoutForm.yagoutPublishableKey.trim(),
+          yagoutSecretKey: yagoutForm.yagoutSecretKey.trim(),
+          yagoutWebhookSecret: yagoutForm.yagoutWebhookSecret.trim(),
         }
       : null
     runConfigCheck("yagout-config", values, setYagoutReport, setIsTestingYagout)
@@ -351,11 +348,11 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
   }
 
   const handleSaveYagoutConfig = async () => {
-    if (!yagoutForm.yagoutMeId.trim()) {
+    if (!yagoutForm.yagoutPublishableKey.trim()) {
       toast({
         variant: "destructive",
-        title: "Merchant ID required",
-        description: "Enter the me_id YagoutPay issued for this business.",
+        title: "Publishable key required",
+        description: "Enter the yp_pk_… key from this business's YagoutPay portal.",
       })
       return
     }
@@ -367,11 +364,13 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          yagoutMeId: yagoutForm.yagoutMeId.trim(),
-          ...(yagoutForm.yagoutEncryptionKey.trim()
-            ? { yagoutEncryptionKey: yagoutForm.yagoutEncryptionKey.trim() }
+          yagoutPublishableKey: yagoutForm.yagoutPublishableKey.trim(),
+          ...(yagoutForm.yagoutSecretKey.trim()
+            ? { yagoutSecretKey: yagoutForm.yagoutSecretKey.trim() }
             : {}),
-          yagoutPostUrl: yagoutForm.yagoutPostUrl.trim(),
+          ...(yagoutForm.yagoutWebhookSecret.trim()
+            ? { yagoutWebhookSecret: yagoutForm.yagoutWebhookSecret.trim() }
+            : {}),
         })
       })
 
@@ -383,17 +382,12 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
       if (response.ok) {
         toast({
           title: "YagoutPay saved",
-          description: "Credentials verified with Yagout. This business's Yagout payments now settle to their own account.",
+          description: "This business's Yagout payments now settle to their own account. See the check results below.",
         })
-        setYagoutForm((prev) => ({ ...prev, yagoutEncryptionKey: "" }))
+        setYagoutForm((prev) => ({ ...prev, yagoutSecretKey: "", yagoutWebhookSecret: "" }))
         fetchData()
       } else {
-        // The API validates the key decodes to 32 bytes, so surface that reason
-        // rather than a generic failure — a mistyped key is the likely cause.
-        const detail = data?.details?.fieldErrors?.yagoutEncryptionKey?.[0]
-        throw new Error(
-          detail || (data?.report ? `${data.error} See the results below.` : data?.error || "Failed to save")
-        )
+        throw new Error(data?.report ? `${data.error} See the results below.` : data?.error || "Failed to save")
       }
     } catch (error: any) {
       toast({
@@ -415,7 +409,7 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
           title: "YagoutPay removed",
           description: "This business now falls back to the platform's shared Yagout account.",
         })
-        setYagoutForm({ yagoutMeId: "", yagoutEncryptionKey: "", yagoutPostUrl: "" })
+        setYagoutForm({ yagoutPublishableKey: "", yagoutSecretKey: "", yagoutWebhookSecret: "" })
         fetchData()
       } else {
         throw new Error("Failed to clear")
@@ -872,16 +866,16 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
             <CardContent className="p-6 stack-y-4">
               <div className="grid grid-cols-1 gap-4">
                 <div className="stack-y-1.5">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-slate-500">Merchant ID (me_id)</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-slate-500">Publishable Key</Label>
                   <Input
-                    placeholder="e.g. 202505060003"
-                    value={yagoutForm.yagoutMeId}
-                    onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutMeId: e.target.value })}
+                    placeholder="yp_pk_live_…"
+                    value={yagoutForm.yagoutPublishableKey}
+                    onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutPublishableKey: e.target.value })}
                   />
                 </div>
                 <div className="stack-y-1.5">
                   <Label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Encryption Key
+                    Secret Key
                     {yagoutConfig?.configured && (
                       <span className="normal-case font-normal text-slate-400"> (leave blank to keep current)</span>
                     )}
@@ -889,9 +883,9 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                   <div className="relative">
                     <Input
                       type={showYagoutKey ? "text" : "password"}
-                      placeholder={yagoutConfig?.configured ? "••••••••" : "Base64 AES-256 key from Yagout"}
-                      value={yagoutForm.yagoutEncryptionKey}
-                      onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutEncryptionKey: e.target.value })}
+                      placeholder={yagoutConfig?.configured ? "••••••••" : "yp_sk_live_…"}
+                      value={yagoutForm.yagoutSecretKey}
+                      onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutSecretKey: e.target.value })}
                       autoComplete="new-password"
                       className="pr-11"
                     />
@@ -899,26 +893,38 @@ export default function MerchantConfigurationPage({ params }: { params: Promise<
                       type="button"
                       onClick={() => setShowYagoutKey((v) => !v)}
                       className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-2 text-slate-400 hover:text-amber-600 transition-colors"
-                      aria-label={showYagoutKey ? "Hide encryption key" : "Show encryption key"}
+                      aria-label={showYagoutKey ? "Hide secret key" : "Show secret key"}
                     >
                       {showYagoutKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Paste exactly as Yagout issued it, including any trailing &quot;=&quot;.
+                    Both keys are under API Keys in the YagoutPay portal. The secret is shown only once.
                   </p>
                 </div>
                 <div className="stack-y-1.5">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-slate-500">Post URL (optional)</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Webhook Secret
+                    {yagoutConfig?.webhookConfigured && (
+                      <span className="normal-case font-normal text-slate-400"> (leave blank to keep current)</span>
+                    )}
+                  </Label>
                   <Input
-                    placeholder="https://checkout.yagoutpay.com/..."
-                    value={yagoutForm.yagoutPostUrl}
-                    onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutPostUrl: e.target.value })}
+                    type={showYagoutKey ? "text" : "password"}
+                    placeholder={yagoutConfig?.webhookConfigured ? "••••••••" : "whsec_…"}
+                    value={yagoutForm.yagoutWebhookSecret}
+                    onChange={(e) => setYagoutForm({ ...yagoutForm, yagoutWebhookSecret: e.target.value })}
+                    autoComplete="new-password"
                   />
                   <p className="text-[11px] text-slate-400">
-                    Yagout issues separate test and live endpoints. Leave blank to use the
-                    platform default.
+                    In the YagoutPay portal, add this address under Payment gateway, Webhooks, with all
+                    payment and checkout events. Then paste the secret it gives you here.
                   </p>
+                  {yagoutConfig?.webhookUrl && (
+                    <code className="block select-all break-all rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                      {yagoutConfig.webhookUrl}
+                    </code>
+                  )}
                 </div>
               </div>
               {yagoutReport && <ConfigCheckResults report={yagoutReport} />}

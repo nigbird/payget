@@ -1,178 +1,82 @@
-import { db } from "@/lib/db"
+import { db, type Transaction } from "@/lib/db"
 import { withMerchantSecret } from "@/lib/merchant-secret"
-import { YAGOUT_AGGREGATOR_ID, parseTxnResponse } from "@/lib/yagout-request"
-import { decryptYagout } from "@/lib/yagout-crypto"
+import type { YagoutCredentials } from "@/lib/yagout-api"
 
 /**
- * Resolves which YagoutPay account a payment is raised against.
- *
- * Unlike the card rail there is no client that calls out to the gateway: Yagout
- * rejects REST entirely for the hosted flow and accepts only a browser form
- * POST, so "the client" is just credentials plus the URL the form targets.
+ * Resolves which YagoutPay account a payment belongs to: the merchant's own if
+ * they have one, otherwise the platform-wide account from the environment.
  */
 
-export const DEFAULT_YAGOUT_POST_URL =
-  "https://uatcheckout.yagoutpay.com/ms-transaction-core-1-0/paymentRedirection/checksumGatewayPage"
+export const YAGOUT_PLATFORM_ACCOUNT = "platform"
 
-export type YagoutConfig = {
-  aggregatorId: string
-  meId: string
-  /** Base64 AES-256 key, decrypted and ready to use. */
-  encryptionKey: string
-  postUrl: string
+export type YagoutConfig = YagoutCredentials & {
+  /** "platform", or the id of the merchant whose own account this is. */
+  account: string
+  /** Null until the webhook is registered; deliveries are refused without it. */
+  webhookSecret: string | null
 }
 
-/** The platform-wide Yagout account, for merchants without their own. */
-export function resolveYagoutConfig(): YagoutConfig {
-  const meId = process.env.YAGOUTPAY_MERCHANT_ID?.trim()
-  const encryptionKey = process.env.YAGOUTPAY_ENCRYPTION_KEY?.trim()
+export function resolvePlatformYagoutConfig(): YagoutConfig {
+  const publishableKey = process.env.YAGOUTPAY_PUBLISHABLE_KEY?.trim()
+  const secretKey = process.env.YAGOUTPAY_SECRET_KEY?.trim()
 
-  if (!meId || !encryptionKey) {
+  if (!publishableKey || !secretKey) {
     throw new Error(
-      "Yagout credentials not configured (YAGOUTPAY_MERCHANT_ID, YAGOUTPAY_ENCRYPTION_KEY)",
+      "YagoutPay credentials not configured (YAGOUTPAY_PUBLISHABLE_KEY, YAGOUTPAY_SECRET_KEY)",
     )
   }
 
   return {
-    aggregatorId: process.env.YAGOUTPAY_AGGREGATOR_ID?.trim() || YAGOUT_AGGREGATOR_ID,
-    meId,
-    encryptionKey,
-    postUrl: process.env.YAGOUTPAY_POST_URL?.trim() || DEFAULT_YAGOUT_POST_URL,
+    account: YAGOUT_PLATFORM_ACCOUNT,
+    publishableKey,
+    secretKey,
+    webhookSecret: process.env.YAGOUTPAY_WEBHOOK_SECRET?.trim() || null,
   }
 }
 
-/**
- * This merchant's own Yagout profile if they have one, otherwise the
- * platform-wide account. Throws when neither is configured, which callers
- * surface as a 503 rather than letting an unconfigured merchant reach the
- * gateway and fail there.
- */
-export async function resolveYagoutConfigForMerchant(
-  merchantId: string,
-): Promise<YagoutConfig> {
+async function merchantOwnYagoutConfig(merchantId: string): Promise<YagoutConfig | null> {
   const stored = await db.getMerchantYagoutCredentials(merchantId)
-
-  if (stored?.yagoutMeId && stored?.yagoutEncryptionKey) {
-    const encryptionKey = withMerchantSecret(
-      stored.yagoutEncryptionKey,
-      (plaintext) => plaintext,
-    )
-
-    return {
-      aggregatorId: process.env.YAGOUTPAY_AGGREGATOR_ID?.trim() || YAGOUT_AGGREGATOR_ID,
-      meId: stored.yagoutMeId.trim(),
-      encryptionKey,
-      postUrl:
-        stored.yagoutPostUrl?.trim() ||
-        process.env.YAGOUTPAY_POST_URL?.trim() ||
-        DEFAULT_YAGOUT_POST_URL,
-    }
-  }
-
-  return resolveYagoutConfig()
-}
-
-/**
- * Finds the key that decrypts a return post, given only the me_id it arrived
- * with — the one field Yagout sends in plain text.
- *
- * Both directions have to work. A merchant with their own Yagout profile posts
- * back under their own me_id; a merchant falling back to the platform account
- * posts back under the platform's, and no Merchant row carries that value, so
- * looking only in the database would reject every payment made through the
- * shared account.
- */
-export async function resolveYagoutKeyForMeId(
-  meId: string,
-): Promise<{ encryptionKey: string; merchantId: string | null } | null> {
-  const trimmed = meId.trim()
-  if (!trimmed) return null
-
-  const platformMeId = process.env.YAGOUTPAY_MERCHANT_ID?.trim()
-  const platformKey = process.env.YAGOUTPAY_ENCRYPTION_KEY?.trim()
-
-  if (platformMeId && platformKey && trimmed === platformMeId) {
-    return { encryptionKey: platformKey, merchantId: null }
-  }
-
-  const merchant = await db.findMerchantByYagoutMeId(trimmed)
-  if (!merchant?.yagoutEncryptionKey) return null
+  if (!stored?.yagoutPublishableKey || !stored.yagoutSecretKey) return null
 
   return {
-    encryptionKey: withMerchantSecret(merchant.yagoutEncryptionKey, (plaintext) => plaintext),
-    merchantId: merchant.id,
+    account: merchantId,
+    publishableKey: stored.yagoutPublishableKey.trim(),
+    secretKey: withMerchantSecret(stored.yagoutSecretKey, (plaintext) => plaintext),
+    webhookSecret: stored.yagoutWebhookSecret
+      ? withMerchantSecret(stored.yagoutWebhookSecret, (plaintext) => plaintext)
+      : null,
+  }
+}
+
+/** The account a new payment for this merchant uses. Throws when none is configured. */
+export async function resolveYagoutConfigForMerchant(merchantId: string): Promise<YagoutConfig> {
+  return (await merchantOwnYagoutConfig(merchantId)) ?? resolvePlatformYagoutConfig()
+}
+
+/** One named account, with no fallback to another. */
+export async function resolveYagoutConfigForAccount(account: string): Promise<YagoutConfig | null> {
+  if (account !== YAGOUT_PLATFORM_ACCOUNT) return merchantOwnYagoutConfig(account)
+  try {
+    return resolvePlatformYagoutConfig()
+  } catch {
+    return null
   }
 }
 
 /**
- * Yagout's return post does not always carry me_id in plain text (observed in
- * practice, despite the document), so the key has to be found by trial: try
- * each configured key and accept one only when the decrypted payload names the
- * me_id that key belongs to. A wrong key can occasionally survive CBC padding
- * by chance, so a successful decrypt on its own proves nothing.
+ * The account a payment was raised under, which stays fixed even if the
+ * merchant later gets, changes or removes an account of their own.
  */
-export async function resolveYagoutKeyByTrialDecrypt(
-  encryptedTxnResponse: string,
-): Promise<{ meId: string; encryptionKey: string; merchantId: string | null; txnPlain: string } | null> {
-  const candidates: { meId: string; encryptionKey: () => string; merchantId: string | null }[] = []
+export async function resolveYagoutConfigForTransaction(tx: Transaction): Promise<YagoutConfig> {
+  const account = tx.userCredentials?.yagout?.account
+  if (!account) return resolveYagoutConfigForMerchant(tx.merchantId)
 
-  const platformMeId = process.env.YAGOUTPAY_MERCHANT_ID?.trim()
-  const platformKey = process.env.YAGOUTPAY_ENCRYPTION_KEY?.trim()
-  if (platformMeId && platformKey) {
-    candidates.push({ meId: platformMeId, encryptionKey: () => platformKey, merchantId: null })
-  }
-
-  for (const merchant of await db.listMerchantsWithYagoutKeys()) {
-    const meId = merchant.yagoutMeId?.trim()
-    const stored = merchant.yagoutEncryptionKey
-    if (!meId || !stored) continue
-    candidates.push({
-      meId,
-      encryptionKey: () => withMerchantSecret(stored, (plaintext) => plaintext),
-      merchantId: merchant.id,
-    })
-  }
-
-  for (const candidate of candidates) {
-    let encryptionKey: string
-    let txnPlain: string
-    try {
-      encryptionKey = candidate.encryptionKey()
-      txnPlain = decryptYagout(encryptedTxnResponse, encryptionKey)
-    } catch {
-      continue
-    }
-    if (parseTxnResponse(txnPlain).meId.trim() === candidate.meId) {
-      return { meId: candidate.meId, encryptionKey, merchantId: candidate.merchantId, txnPlain }
-    }
-  }
-
-  return null
+  const config = await resolveYagoutConfigForAccount(account)
+  if (!config) throw new Error(`YagoutPay account "${account}" is no longer configured`)
+  return config
 }
 
-/**
- * Yagout marks email_id mandatory, but the merchant often has no address for a
- * walk-in payer and the gateway never emails it anyway. When the merchant
- * leaves it blank we send a platform-owned placeholder from the environment
- * rather than forcing them to invent one. Returns null only when neither is
- * available, which the caller reports as a configuration problem.
- */
-export function resolveYagoutCustomerEmail(provided: string | null | undefined): string | null {
-  const fromMerchant = provided?.trim()
-  if (fromMerchant) return fromMerchant
-  return process.env.YAGOUTPAY_DEFAULT_CUSTOMER_EMAIL?.trim() || null
-}
-
-/**
- * Yagout restricts return URLs to letters, digits, "/" and "_" (document page
- * 5), so they cannot carry a query string and cannot carry the opaque token the
- * card rail appends. Both outcomes therefore post to fixed paths and are
- * correlated by the order_no inside the response instead.
- */
-export function yagoutReturnUrls(baseUrl: string): { successUrl: string; failureUrl: string } {
-  const root = baseUrl.replace(/\/$/, "")
-  return {
-    successUrl: `${root}/api/payments/yagout/return/success`,
-    failureUrl: `${root}/api/payments/yagout/return/failure`,
-  }
+/** The URL to register under Payment gateway > Webhooks in this account's YagoutPay portal. */
+export function yagoutWebhookUrl(baseUrl: string, account: string): string {
+  return `${baseUrl.replace(/\/$/, "")}/api/payments/yagout/webhook/${encodeURIComponent(account)}`
 }

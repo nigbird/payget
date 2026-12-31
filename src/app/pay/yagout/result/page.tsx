@@ -3,6 +3,7 @@ import Link from "next/link"
 import { AlertCircle, ArrowLeft, CheckCircle2, Clock, History } from "lucide-react"
 
 import { db, type Transaction } from "@/lib/db"
+import { YAGOUT_PLATFORM_ACCOUNT } from "@/lib/yagout-client"
 
 /**
  * Where the merchant lands after YagoutPay returns them.
@@ -13,7 +14,7 @@ import { db, type Transaction } from "@/lib/db"
  *
  * The query string is editable, so it only picks which transaction to show.
  * The status displayed is read from the database, where the return handler
- * recorded it from a payload it decrypted with the merchant's key.
+ * recorded it from YagoutPay's status API.
  */
 
 export const dynamic = "force-dynamic"
@@ -90,15 +91,13 @@ export default async function YagoutResultPage({ searchParams }: PageProps) {
   const yagout = tx?.userCredentials?.yagout
   const currency = (typeof yagout?.gatewayCurrency === "string" && yagout.gatewayCurrency) || yagout?.currency || "ETB"
 
-  // Which Yagout profile the money was collected under. A merchant with their
-  // own me_id is settled by Yagout directly; everyone else is collected under
-  // the platform's aggregator profile and paid out by the bank afterwards.
+  // Whose YagoutPay account collected the money. Payments made through the
+  // retired API recorded a me_id instead of an account.
   const platformMeId = process.env.YAGOUTPAY_MERCHANT_ID?.trim()
-  const txMeId = typeof yagout?.meId === "string" ? yagout.meId.trim() : null
-  const viaPlatform = !txMeId || txMeId === platformMeId
-  const settlement = viaPlatform
-    ? "NibTera aggregator account"
-    : `Your YagoutPay profile (${txMeId})`
+  const viaPlatform = yagout?.account
+    ? yagout.account === YAGOUT_PLATFORM_ACCOUNT
+    : !yagout?.meId || yagout.meId === platformMeId
+  const settlement = viaPlatform ? "NibTera aggregator account" : "Your YagoutPay account"
 
   const icon =
     outcome === "success" ? (
@@ -152,10 +151,10 @@ export default async function YagoutResultPage({ searchParams }: PageProps) {
                 <Row label="Customer / note" value={tx.description || tx.serviceDescription} />
               )}
               {tx.payerPhone && <Row label="Customer phone" value={tx.payerPhone} />}
-              {typeof yagout?.paymode === "string" && yagout.paymode && (
-                <Row label="Payment mode" value={yagout.paymode} />
+              {yagout?.pgName && (
+                <Row label="Paid with" value={yagout.pgName} />
               )}
-              {outcome === "failed" && yagout?.resMessage && (
+              {outcome === "failed" && typeof yagout?.resMessage === "string" && yagout.resMessage && (
                 <Row label="Gateway message" value={yagout.resMessage} />
               )}
               <Row label="Reference" value={tx.transactionReference} mono />

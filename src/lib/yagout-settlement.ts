@@ -1,293 +1,203 @@
-import { db, type Transaction, type TransactionStatus } from "@/lib/db"
 import { writeAuditLog } from "@/lib/audit-log"
+import { db, type TransactionStatus } from "@/lib/db"
 import { deliverMerchantCallback } from "@/lib/merchant-callback"
-import { runPostSettlementEffects } from "@/lib/payment-settlement"
-import { resolveYagoutConfigForMerchant } from "@/lib/yagout-client"
-import {
-  isSuccessfulTxnResponse,
-  type YagoutResponsePgDetails,
-  type YagoutTxnResponse,
-} from "@/lib/yagout-request"
+import { runPostSettlementEffects, type SettlementSource } from "@/lib/payment-settlement"
+import { prisma } from "@/lib/prisma"
+import { getYagoutSession, type YagoutSession } from "@/lib/yagout-api"
+import { resolveYagoutConfigForTransaction } from "@/lib/yagout-client"
+import { decideYagoutOutcome, yagoutRequestId } from "@/lib/yagout-outcome"
 
 /**
- * Applies a YagoutPay return POST to the transaction it belongs to.
+ * Applies YagoutPay's answer to the transaction it belongs to.
  *
- * Yagout documents no status-enquiry API, so unlike the card rail there is
- * nothing to re-query: this return is the only outcome signal the platform
- * gets. That makes two properties load-bearing.
+ * Webhooks, the customer's return and the dashboard's status check all only say
+ * "look now": the outcome always comes from the status API, asked with the
+ * credentials of the account the payment was raised under.
  *
- * First, idempotency. The customer's browser performs the POST, so it can
- * arrive twice — a refresh, a retry, a double-submit. A second application
- * must not re-fire the merchant callback or overwrite the first result.
- *
- * Second, never downgrading a settled payment. Once a transaction is recorded
- * as successful, a later failure post cannot flip it: money that has moved
- * stays recorded as moved, and the discrepancy goes to reconciliation instead.
- *
- * Third, authenticity without a MAC. Yagout's protocol is AES-CBC with a fixed
- * IV and no authentication tag (VA-010/VA-011), and a merchant with their own
- * Yagout profile holds their own key, so "it decrypted" only proves which key
- * produced it, not that Yagout did. So a response is applied only when:
- *  - it was decrypted with the key of the Yagout account the transaction was
- *    raised under, so a merchant's key can never settle another merchant's order;
- *  - its amount and currency match what we raised. A "successful" response
- *    that disagrees is held in `processing` for reconciliation, never marked
- *    successful, and fires no cashback or merchant callback.
+ * These arrive in any order, more than once and at the same time, so each
+ * change of status is a conditional update. Only the caller whose update takes
+ * effect runs cashback, loyalty and the merchant callback.
  */
 
-export type YagoutSettlementAction =
-  | "settled"
-  | "already_settled"
-  | "ignored_after_success"
-  | "not_found"
-  | "mismatch"
-  | "held_for_review"
-
 export type YagoutSettlementResult = {
-  action: YagoutSettlementAction
+  action: "settled" | "failed" | "held_for_review" | "duplicate" | "none" | "not_found"
   status: TransactionStatus
-  transactionId?: string
-  transactionReference?: string
   reason?: string
 }
 
-type SettleInput = {
-  response: YagoutTxnResponse
-  /** me_id of the Yagout account whose key decrypted this response. */
-  decryptedWithMeId: string
-  pgDetails?: YagoutResponsePgDetails | null
-  /** Raw decrypted sections, recorded verbatim for support and reconciliation. */
-  raw?: Record<string, string>
+type ApplyOptions = {
+  source: Extract<SettlementSource, `yagout_${string}`>
   request?: Request
+  actorUserId?: string | null
+  /** From the verified webhook, for when the status API leaves it out. */
+  paymentMethod?: string | null
 }
 
-/**
- * The gateway echoes the amount it actually charged. If that disagrees with
- * what we raised, the payment still happened but not for the amount we expect,
- * so it is recorded and flagged rather than quietly accepted.
- */
-function amountsAgree(expected: number, reported: string): boolean {
-  const parsed = Number(reported)
-  if (!Number.isFinite(parsed)) return false
-  return Math.abs(parsed - expected) < 0.005
-}
-
-export async function settleYagoutFromReturn(
-  input: SettleInput,
+/** Asks YagoutPay about a payment and records what it says. */
+export async function syncYagoutPayment(
+  transactionReference: string,
+  options: ApplyOptions & { requestId?: string },
 ): Promise<YagoutSettlementResult> {
-  const { response } = input
-  const orderNo = response.orderNo?.trim()
-
-  if (!orderNo) {
-    return { action: "not_found", status: "initiated", reason: "NO_ORDER_NUMBER" }
-  }
-
-  // order_no is the transactionReference we sent; Yagout's return URLs cannot
-  // carry a query string, so this is the only correlation key available.
-  const tx = await db.getTransactionByReference(orderNo)
-  if (!tx) {
+  const tx = await db.getTransactionByReference(transactionReference)
+  if (!tx || tx.paymentMethod !== "YAGOUT") {
     return { action: "not_found", status: "initiated", reason: "TRANSACTION_NOT_FOUND" }
   }
 
-  if (tx.paymentMethod !== "YAGOUT") {
-    return {
-      action: "mismatch",
-      status: tx.status,
-      transactionId: tx.id,
-      transactionReference: tx.transactionReference,
-      reason: "NOT_A_YAGOUT_TRANSACTION",
-    }
+  const attempts = tx.userCredentials?.yagout?.attempts ?? []
+  const known = attempts.map((attempt) => attempt.requestId)
+  if (options.requestId && !known.includes(options.requestId)) {
+    return { action: "none", status: tx.status, reason: "UNKNOWN_ATTEMPT" }
+  }
+  if (known.length === 0) return { action: "none", status: tx.status, reason: "NOT_OPENED" }
+  // Nothing left to learn, unless a webhook names a session that may be a duplicate.
+  if (tx.status === "success" && !options.requestId) {
+    return { action: "none", status: tx.status, reason: "ALREADY_SETTLED" }
   }
 
-  const succeeded = isSuccessfulTxnResponse(response)
-  const existing = (tx.userCredentials?.yagout ?? {}) as NonNullable<
-    Transaction["userCredentials"]["yagout"]
-  >
-
-  // The account this order was raised under is recorded at hand-off. Older
-  // transactions predate that, so fall back to the merchant's current config.
-  let expectedMeId = typeof existing.meId === "string" ? existing.meId.trim() : ""
-  if (!expectedMeId) {
-    try {
-      expectedMeId = (await resolveYagoutConfigForMerchant(tx.merchantId)).meId.trim()
-    } catch {
-      expectedMeId = ""
-    }
+  const config = await resolveYagoutConfigForTransaction(tx)
+  // Newest first, but every session is asked: an older one can be paid late.
+  const toCheck = options.requestId ? [options.requestId] : [...known].reverse()
+  let result: YagoutSettlementResult = { action: "none", status: tx.status, reason: "SESSION_NOT_FOUND" }
+  for (const requestId of toCheck) {
+    const session = await getYagoutSession(config, requestId)
+    if (!session || session.requestId !== requestId) continue
+    const applied = await applyYagoutSession(tx.id, session, options)
+    if (applied.action !== "none" || result.reason === "SESSION_NOT_FOUND") result = applied
+    if (applied.status === "success") return applied
   }
-  if (!expectedMeId || expectedMeId !== input.decryptedWithMeId.trim()) {
-    console.error("[YAGOUT] Return post decrypted under a different account than the order", {
-      transactionReference: tx.transactionReference,
-      expectedMeId: expectedMeId || null,
-      decryptedWithMeId: input.decryptedWithMeId,
-    })
-    await writeAuditLog({
-      request: input.request,
-      userId: null,
+  return result
+}
+
+/** Records one session's state. `session` must come from the status API. */
+export async function applyYagoutSession(
+  transactionId: string,
+  session: YagoutSession,
+  options: ApplyOptions,
+): Promise<YagoutSettlementResult> {
+  const tx = await db.getTransactionById(transactionId)
+  if (!tx) return { action: "not_found", status: "initiated", reason: "TRANSACTION_NOT_FOUND" }
+
+  const yagout = tx.userCredentials?.yagout ?? {}
+  const decision = decideYagoutOutcome({
+    txStatus: tx.status,
+    txAmount: tx.amount,
+    settledRequestId: yagout.settledRequestId,
+    heldForReview: yagout.heldForReview === true,
+    latestRequestId: yagout.attempts?.at(-1)?.requestId ?? yagoutRequestId(tx.transactionReference, 1),
+    linkExpiresAt: tx.userCredentials?.link?.expiresAt,
+    session,
+  })
+
+  if (decision.action === "none") return { action: "none", status: tx.status, reason: decision.reason }
+
+  const audit = (newValue: Record<string, unknown>) =>
+    writeAuditLog({
+      request: options.request,
+      userId: options.actorUserId ?? null,
       action: "PAYMENT_STATUS_UPDATE",
       entityType: "TRANSACTION",
       entityId: tx.id,
       oldValue: { status: tx.status },
       newValue: {
-        result: "rejected",
-        reason: "YAGOUT_ACCOUNT_MISMATCH",
-        source: "YAGOUT_RETURN_POST",
+        paymentMethod: "YAGOUT",
+        source: options.source.toUpperCase(),
         merchantId: tx.merchantId,
+        transactionId: tx.id,
         transactionReference: tx.transactionReference,
-        expectedMeId: expectedMeId || null,
-        decryptedWithMeId: input.decryptedWithMeId,
+        amount: tx.amount,
+        requestId: session.requestId,
+        sessionId: session.sessionId,
+        gatewayStatus: session.status,
+        gatewayAmount: session.amount,
+        gatewayCurrency: session.currency,
+        ...newValue,
       },
     })
-    return {
-      action: "mismatch",
-      status: tx.status,
-      transactionId: tx.id,
-      transactionReference: tx.transactionReference,
-      reason: "YAGOUT_ACCOUNT_MISMATCH",
+
+  if (decision.action === "duplicate") {
+    const seen = yagout.duplicateRequestIds ?? []
+    if (!seen.includes(session.requestId)) {
+      console.error("[YAGOUT] Customer paid twice; one payment needs refunding", {
+        transactionReference: tx.transactionReference,
+        settledRequestId: yagout.settledRequestId,
+        duplicateRequestId: session.requestId,
+      })
+      await db.updateTransaction(tx.id, {
+        userCredentials: {
+          ...tx.userCredentials,
+          yagout: { ...yagout, duplicateRequestIds: [...seen, session.requestId] },
+        },
+      })
+      await audit({ result: "held_for_review", reason: "DUPLICATE_PAYMENT" })
     }
+    return { action: "duplicate", status: tx.status, reason: "DUPLICATE_PAYMENT" }
   }
 
-  // Already applied: report what we recorded the first time and do nothing.
-  if (existing.settledAt) {
-    return {
-      action: "already_settled",
-      status: tx.status,
-      transactionId: tx.id,
-      transactionReference: tx.transactionReference,
-      reason: "RETURN_ALREADY_APPLIED",
-    }
-  }
+  const held = decision.action === "hold"
+  const succeeded = decision.action === "settle"
+  const status: TransactionStatus = held ? "processing" : succeeded ? "success" : "failed"
+  const reason = decision.action === "hold" ? decision.reason : undefined
+  const now = new Date().toISOString()
+  const paymentMethod = session.paymentMethod ?? options.paymentMethod ?? null
 
-  if (tx.status === "success" && !succeeded) {
-    return {
-      action: "ignored_after_success",
-      status: tx.status,
-      transactionId: tx.id,
-      transactionReference: tx.transactionReference,
-      reason: "FAILURE_POST_AFTER_SUCCESS",
-    }
-  }
-
-  const amountMatches = amountsAgree(tx.amount, response.amount)
-  const expectedCurrency =
-    typeof existing.currency === "string" ? existing.currency.trim().toUpperCase() : ""
-  const currencyMatches =
-    !expectedCurrency || response.currency.trim().toUpperCase() === expectedCurrency
-  // A success that disagrees with what we raised is never settled automatically.
-  const held = succeeded && (!amountMatches || !currencyMatches)
-  const finalStatus: TransactionStatus = held ? "processing" : succeeded ? "success" : "failed"
-  const holdReason = !amountMatches
-    ? "AMOUNT_MISMATCH"
-    : !currencyMatches
-      ? "CURRENCY_MISMATCH"
-      : undefined
-  const settledAt = new Date().toISOString()
-
-  await db.updateTransaction(tx.id, {
-    status: finalStatus,
-    userCredentials: {
-      ...tx.userCredentials,
-      yagout: {
-        ...existing,
-        orderNo,
-        pgRef: response.pgRef || null,
-        agRef: response.agRef || null,
-        status: response.status,
-        resCode: response.resCode,
-        resMessage: response.resMessage,
-        gatewayAmount: response.amount,
-        gatewayCurrency: response.currency,
-        amountMismatch: !amountMatches,
-        currencyMismatch: !currencyMatches,
-        heldForReview: held,
-        pgId: input.pgDetails?.pgId ?? null,
-        pgName: input.pgDetails?.pgName ?? null,
-        paymode: input.pgDetails?.paymode ?? null,
-        settledAt,
-        raw: input.raw ?? null,
-      },
-      link: {
-        ...(tx.userCredentials?.link ?? { expiresAt: settledAt, status: "PENDING" as const }),
-        status: "USED" as const,
-        usedAt: settledAt,
-      },
+  const claimed = await prisma.transaction.updateMany({
+    where: {
+      id: tx.id,
+      // A failure never replaces a decided payment; a success replaces only a failure.
+      status: { notIn: decision.action === "fail" ? ["SUCCESS", "FAILED"] : ["SUCCESS"] },
+    },
+    data: {
+      status: held ? "PROCESSING" : succeeded ? "SUCCESS" : "FAILED",
+      userCredentials: {
+        ...tx.userCredentials,
+        yagout: {
+          ...yagout,
+          pgRef: session.sessionId,
+          // The cashback reports read the customer's bank or wallet from pgName.
+          pgName: paymentMethod,
+          status: session.status,
+          gatewayAmount: session.amount,
+          gatewayCurrency: session.currency,
+          heldForReview: held,
+          settledAt: now,
+          ...(succeeded ? { settledRequestId: session.requestId } : {}),
+        },
+        link: {
+          ...(tx.userCredentials?.link ?? { expiresAt: now }),
+          status: "USED",
+          usedAt: now,
+        },
+      } as object,
     },
   })
-
-  await writeAuditLog({
-    request: input.request,
-    userId: null,
-    action: "PAYMENT_STATUS_UPDATE",
-    entityType: "TRANSACTION",
-    entityId: tx.id,
-    oldValue: { status: tx.status },
-    newValue: {
-      result: held ? "held_for_review" : "success",
-      reason: held ? holdReason : undefined,
-      status: finalStatus,
-      paymentMethod: "YAGOUT",
-      source: "YAGOUT_RETURN_POST",
-      merchantId: tx.merchantId,
-      transactionId: tx.id,
-      transactionReference: tx.transactionReference,
-      orderNo,
-      amount: tx.amount,
-      gatewayAmount: response.amount,
-      amountMismatch: !amountMatches,
-      currencyMismatch: !currencyMatches,
-      pgRef: response.pgRef,
-      agRef: response.agRef,
-      gatewayStatus: response.status,
-      resCode: response.resCode,
-      resMessage: response.resMessage,
-    },
-  })
-
-  // Cashback is worked out on the amount we raised (tx.amount), never the
-  // gateway's figure, so Yagout's own fees do not change it. Eligibility and
-  // the customer's account come from the phone on the merchant's cashback list.
-  if (finalStatus === "success") {
-    await runPostSettlementEffects(tx.id, "yagout_return")
+  if (claimed.count === 0) {
+    const latest = await db.getTransactionById(tx.id)
+    return { action: "none", status: latest?.status ?? tx.status, reason: "SETTLED_CONCURRENTLY" }
   }
+
+  await audit({ result: held ? "held_for_review" : "success", status, ...(reason ? { reason } : {}) })
+
+  if (succeeded) await runPostSettlementEffects(tx.id, options.source)
 
   // A held payment is not an outcome yet; the merchant hears once it is resolved.
-  const merchant = held ? null : await db.getMerchantById(tx.merchantId)
+  const merchant = held ? null : await db.getMerchantByIdLean(tx.merchantId)
   if (merchant?.callbackUrl) {
-    // Fire-and-forget: the customer's browser is waiting on this redirect and
-    // must not be held up by the merchant's own endpoint being slow.
+    // Not awaited: YagoutPay or a waiting customer is on the other end.
     void deliverMerchantCallback(tx.id, tx.merchantId, merchant.callbackUrl, {
       statusCode: succeeded ? 0 : 1,
-      status: finalStatus,
+      status,
       paymentMethod: "YAGOUT",
-      transactionRef: orderNo,
+      transactionRef: tx.transactionReference,
       transactionId: tx.id,
       transactionReference: tx.transactionReference,
       amount: tx.amount,
-      gatewayAmount: response.amount,
-      currency: response.currency,
-      pgRef: response.pgRef,
-      agRef: response.agRef,
-      gatewayStatus: response.status,
-      resCode: response.resCode,
-      resMessage: response.resMessage,
-      processedAt: settledAt,
-    })
+      gatewayAmount: session.amount,
+      currency: session.currency,
+      pgRef: session.sessionId,
+      gatewayStatus: session.status,
+      processedAt: now,
+    }).catch((error) => console.error("[YAGOUT] Merchant callback failed:", error))
   }
 
-  console.log("[YAGOUT] Settled transaction:", {
-    transactionReference: tx.transactionReference,
-    orderNo,
-    status: finalStatus,
-    pgRef: response.pgRef,
-    amountMismatch: !amountMatches,
-    currencyMismatch: !currencyMatches,
-    heldForReview: held,
-  })
-
-  return {
-    action: held ? "held_for_review" : "settled",
-    status: finalStatus,
-    transactionId: tx.id,
-    transactionReference: tx.transactionReference,
-    reason: holdReason,
-  }
+  return { action: held ? "held_for_review" : succeeded ? "settled" : "failed", status, reason }
 }

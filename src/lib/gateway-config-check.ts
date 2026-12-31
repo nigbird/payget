@@ -7,16 +7,7 @@ import {
   type MpgsConfig,
 } from "@/lib/mpgs-client"
 import { withMerchantSecret } from "@/lib/merchant-secret"
-import { encryptYagout, isValidYagoutKey, yagoutHash } from "@/lib/yagout-crypto"
-import { DEFAULT_YAGOUT_POST_URL, yagoutReturnUrls, type YagoutConfig } from "@/lib/yagout-client"
-import {
-  YAGOUT_CHANNEL_WEB,
-  YAGOUT_COUNTRY,
-  YAGOUT_CURRENCY,
-  YAGOUT_AGGREGATOR_ID,
-  YAGOUT_TXN_TYPE,
-  buildHostedMerchantRequest,
-} from "@/lib/yagout-request"
+import { requestYagoutToken, yagoutModeOf, YagoutApiError, type YagoutCredentials } from "@/lib/yagout-api"
 
 /**
  * Checks a gateway configuration against the gateway itself, so an admin learns
@@ -121,177 +112,62 @@ export async function checkMpgsConfig(config: MpgsConfig): Promise<ConfigCheck[]
 // YagoutPay
 // ---------------------------------------------------------------------------
 
-/** Pulls the message out of Yagout's HTML error page ("Invalid Merchant Id" etc.). */
-function yagoutPageMessage(html: string): string {
-  const heading = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? html
-  return heading
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200)
-}
-
-/**
- * Yagout has no credential-check endpoint (its encryption API needs a token the
- * integration document never mentions), but its checkout page validates in a
- * fixed order and says which step failed:
- *
- *   unknown me_id         -> "Invalid Merchant Id"
- *   key cannot decrypt    -> "Invalid Encryption..."
- *
- * So we post a request built exactly as a real payment is, except that the hash
- * covers a different order number. A correct key gets past decryption and is
- * then refused on the hash, which proves the key without ever opening a
- * checkout session a customer could pay into.
- */
-async function probeYagoutCheckout(config: YagoutConfig, appBaseUrl: string): Promise<ConfigCheck> {
-  const label = "Credentials"
-  const orderNo = `verify${crypto.randomBytes(5).toString("hex")}`
-  const amount = "1.00"
-  const { successUrl, failureUrl } = yagoutReturnUrls(appBaseUrl)
-
-  let merchantRequest: string
-  let hash: string
-  try {
-    merchantRequest = encryptYagout(
-      buildHostedMerchantRequest({
-        txn: {
-          agId: config.aggregatorId,
-          meId: config.meId,
-          orderNo,
-          amount,
-          country: YAGOUT_COUNTRY,
-          currency: YAGOUT_CURRENCY,
-          txnType: YAGOUT_TXN_TYPE,
-          successUrl,
-          failureUrl,
-          channel: YAGOUT_CHANNEL_WEB,
-        },
-        cust: { emailId: "verify@example.com", mobileNo: "251900000000", isLoggedIn: "Y" },
-      }),
-      config.encryptionKey,
-    )
-    // Deliberately mismatched: see the comment above.
-    hash = yagoutHash(
-      { meId: config.meId, orderNo: `${orderNo}x`, amount, country: YAGOUT_COUNTRY, currency: YAGOUT_CURRENCY },
-      config.encryptionKey,
-    )
-  } catch (error) {
-    return {
-      label,
-      status: "fail",
-      detail: `Could not build a test request: ${error instanceof Error ? error.message : "unknown error"}`,
-    }
-  }
-
-  let status: number
-  let message: string
-  try {
-    const res = await fetch(config.postUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ me_id: config.meId, merchant_request: merchantRequest, hash }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
-    })
-    status = res.status
-    message = yagoutPageMessage(await res.text())
-  } catch (error) {
-    return {
-      label,
-      status: "fail",
-      detail: `Could not reach ${new URL(config.postUrl).hostname}: ${error instanceof Error ? error.message : "network error"}`,
-    }
-  }
-
-  if (/invalid merchant/i.test(message)) {
-    return {
-      label,
-      status: "fail",
-      detail: `Yagout does not recognise me_id ${config.meId} on this endpoint ("${message}"). Check the me_id, and that it belongs to this environment (test vs live).`,
-    }
-  }
-  if (/invalid encryption/i.test(message)) {
-    return {
-      label,
-      status: "fail",
-      detail: `Yagout knows me_id ${config.meId} but could not decrypt with this key ("${message}"). The encryption key is wrong.`,
-    }
-  }
-  if (status >= 500) {
-    return {
-      label,
-      status: "warn",
-      detail: `Yagout returned HTTP ${status}${message ? ` ("${message}")` : ""}; could not confirm the credentials.`,
-    }
-  }
-  return {
-    label,
-    status: "pass",
-    detail: `Yagout accepted me_id ${config.meId} and decrypted the request with this key${message ? ` (gateway said: "${message}")` : ""}.`,
-  }
-}
-
-export async function checkYagoutConfig(config: YagoutConfig, appBaseUrl: string): Promise<ConfigCheck[]> {
+/** Checks the keys by requesting an access token, which moves no money and opens no session. */
+export async function checkYagoutConfig(
+  config: YagoutCredentials & { webhookSecret: string | null },
+  appBaseUrl: string,
+): Promise<ConfigCheck[]> {
   const checks: ConfigCheck[] = []
 
-  checks.push(
-    /^\d+$/.test(config.meId)
-      ? { label: "Merchant ID (me_id)", status: "pass", detail: config.meId }
-      : {
-          label: "Merchant ID (me_id)",
-          status: "warn",
-          detail: `"${config.meId}" is not numeric; Yagout normally issues numeric me_ids.`,
-        },
-  )
-
-  // Buffer.from(..., "base64") silently drops characters it does not recognise,
-  // so a key with a stray space or a missing "=" can still decode to 32 bytes of
-  // the wrong value. Re-encoding catches that.
-  const key = config.encryptionKey.trim()
-  if (!isValidYagoutKey(key)) {
+  const mode = yagoutModeOf(config)
+  if (!mode) {
     checks.push({
-      label: "Encryption key",
+      label: "Keys",
       status: "fail",
-      detail: "Key does not decode to 32 bytes (AES-256). Check it was pasted in full.",
+      detail: "Enter a yp_pk_… publishable key and a yp_sk_… secret key, both live or both test.",
     })
     return checks
   }
-  const canonical = Buffer.from(key, "base64").toString("base64") === key
-  checks.push(
-    canonical
-      ? { label: "Encryption key", status: "pass", detail: "Valid base64 AES-256 key." }
-      : {
-          label: "Encryption key",
-          status: "warn",
-          detail: "Key decodes to 32 bytes but is not canonical base64 — it may contain stray characters.",
-        },
-  )
-
-  const postUrl = parseHttpsUrl(config.postUrl)
-  if (!postUrl) {
-    checks.push({ label: "Post URL", status: "fail", detail: `"${config.postUrl}" is not a valid https URL.` })
-    return checks
-  }
-  if (!/(^|\.)yagoutpay\.com$/i.test(postUrl.hostname)) {
-    // The CSP form-action only allows *.yagoutpay.com, so the browser would
-    // block the redirect to any other host — and we will not post credentials
-    // to an arbitrary host either.
-    checks.push({
-      label: "Post URL",
-      status: "fail",
-      detail: `${postUrl.hostname} is not a yagoutpay.com host; the browser will block the checkout redirect.`,
-    })
-    return checks
-  }
-  const isUat = /uat/i.test(postUrl.hostname)
   checks.push({
-    label: "Post URL",
-    status: isUat ? "warn" : "pass",
-    detail: isUat ? `${config.postUrl} (UAT/test endpoint, not live)` : config.postUrl,
+    label: "Environment",
+    status: mode === "live" ? "pass" : "warn",
+    detail: mode === "live"
+      ? "Live keys"
+      : "Test keys: every payment succeeds and no money moves. Do not use them for a real business.",
   })
 
-  checks.push(await probeYagoutCheckout({ ...config, encryptionKey: key }, appBaseUrl))
+  try {
+    await requestYagoutToken(config)
+    checks.push({ label: "Credentials", status: "pass", detail: "YagoutPay accepted these keys." })
+  } catch (error) {
+    // Only an outright refusal is the keys' fault; an outage says nothing about them.
+    const httpStatus = error instanceof YagoutApiError ? error.httpStatus : 0
+    const refused = httpStatus === 400 || httpStatus === 401 || httpStatus === 403
+    const detail = error instanceof Error ? error.message : "unknown error"
+    checks.push({
+      label: "Credentials",
+      status: refused ? "fail" : "warn",
+      detail: refused ? `YagoutPay refused these keys: ${detail}` : `Could not confirm the keys: ${detail}`,
+    })
+  }
+
+  checks.push(
+    !config.webhookSecret
+      ? {
+          label: "Webhook secret",
+          status: "warn",
+          detail: "Not set. Payments are only confirmed when the customer returns or the dashboard checks.",
+        }
+      : config.webhookSecret.startsWith("whsec_")
+        ? { label: "Webhook secret", status: "pass", detail: "Set. Use Send test in the YagoutPay portal to confirm it." }
+        : { label: "Webhook secret", status: "fail", detail: "A YagoutPay webhook secret starts with whsec_." },
+  )
+
+  checks.push(
+    parseHttpsUrl(appBaseUrl)
+      ? { label: "Return address", status: "pass", detail: appBaseUrl }
+      : { label: "Return address", status: "fail", detail: `YagoutPay needs https, but this app runs at ${appBaseUrl}.` },
+  )
 
   return checks
 }
@@ -322,16 +198,15 @@ export function mpgsConfigFromForm(
 }
 
 export function yagoutConfigFromForm(
-  form: { yagoutMeId: string; yagoutEncryptionKey?: string; yagoutPostUrl?: string },
-  storedKey: string | null | undefined,
-): YagoutConfig | null {
-  const encryptionKey = formSecret(form.yagoutEncryptionKey, storedKey)
-  if (!encryptionKey) return null
+  form: { yagoutPublishableKey: string; yagoutSecretKey?: string; yagoutWebhookSecret?: string },
+  stored: { yagoutSecretKey?: string | null; yagoutWebhookSecret?: string | null },
+): (YagoutCredentials & { webhookSecret: string | null }) | null {
+  const secretKey = formSecret(form.yagoutSecretKey, stored.yagoutSecretKey)
+  if (!secretKey) return null
   return {
-    aggregatorId: process.env.YAGOUTPAY_AGGREGATOR_ID?.trim() || YAGOUT_AGGREGATOR_ID,
-    meId: form.yagoutMeId,
-    encryptionKey,
-    postUrl: form.yagoutPostUrl || process.env.YAGOUTPAY_POST_URL?.trim() || DEFAULT_YAGOUT_POST_URL,
+    publishableKey: form.yagoutPublishableKey,
+    secretKey,
+    webhookSecret: formSecret(form.yagoutWebhookSecret, stored.yagoutWebhookSecret) || null,
   }
 }
 
