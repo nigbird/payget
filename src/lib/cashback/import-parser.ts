@@ -1,8 +1,11 @@
+import { validateAccountNumber } from "@/lib/account-number"
 import { normalizeCashbackPhone } from "./phone"
 
 export type ParsedEligibleRow = {
   phone: string
   accountNumber: string | null
+  /** Set when the file had an account we can't trust; accountNumber is then null. */
+  accountError: string | null
   categoryName: string
   rowNumber: number
 }
@@ -10,6 +13,27 @@ export type ParsedEligibleRow = {
 export type ImportParseError = {
   rowNumber: number
   message: string
+}
+
+/**
+ * Excel rewrites long numbers in a CSV as e.g. 7.00005E+12, losing the real
+ * digits. Stripping that to digits would store a wrong account, so report it.
+ */
+export function parseImportedAccount(raw: string): Pick<ParsedEligibleRow, "accountNumber" | "accountError"> {
+  const value = raw.replace(/[\s'-]/g, "")
+  if (!value) return { accountNumber: null, accountError: null }
+
+  if (/^\d+([.,]\d+)?e\+?\d+$/i.test(raw.trim())) {
+    return {
+      accountNumber: null,
+      accountError: `Excel shortened the account to ${raw.trim()}, so its digits are lost. Re-enter it in the Excel template (.xlsx).`,
+    }
+  }
+
+  const check = validateAccountNumber(value)
+  return check.valid
+    ? { accountNumber: value, accountError: null }
+    : { accountNumber: null, accountError: `Invalid account ${raw.trim()}: ${check.error}` }
 }
 
 export function parseCsvEligibleRows(content: string): {
@@ -53,14 +77,14 @@ export function parseCsvEligibleRows(content: string): {
     const rawPhone = cols[phoneIdx] ?? ""
     const phone = normalizeCashbackPhone(rawPhone)
     const categoryName = "" // No longer parsed from CSV
-    const accountNumber = accountIdx >= 0 ? (cols[accountIdx] || "").replace(/\D/g, "") || null : null
+    const account = parseImportedAccount(accountIdx >= 0 ? cols[accountIdx] ?? "" : "")
 
     if (!phone) {
       errors.push({ rowNumber, message: `Invalid phone: ${rawPhone || "(empty)"}` })
       continue
     }
 
-    rows.push({ phone, accountNumber, categoryName, rowNumber })
+    rows.push({ phone, ...account, categoryName, rowNumber })
   }
 
   return { rows, errors }
@@ -107,14 +131,14 @@ export async function parseExcelEligibleRows(buffer: ArrayBuffer): Promise<{
     const phone = normalizeCashbackPhone(rawPhone)
     const categoryName = "" // No longer parsed from Excel
     const accountRaw = accountIdx >= 0 ? String(row.getCell(accountIdx).value ?? "").trim() : ""
-    const accountNumber = accountRaw.replace(/\D/g, "") || null
+    const account = parseImportedAccount(accountRaw)
 
     if (!phone) {
       errors.push({ rowNumber, message: `Invalid phone: ${rawPhone || "(empty)"}` })
       return
     }
 
-    rows.push({ phone, accountNumber, categoryName, rowNumber })
+    rows.push({ phone, ...account, categoryName, rowNumber })
   })
 
   return { rows, errors }

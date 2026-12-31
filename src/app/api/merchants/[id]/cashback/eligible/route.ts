@@ -20,8 +20,16 @@ export async function GET(
     const categoryId = url.searchParams.get("categoryId") ?? undefined
     const search = url.searchParams.get("search") ?? undefined
 
-    const customers = await listEligibleCustomers(id, { categoryId, search, limit: 500 })
-    return NextResponse.json({ customers })
+    const download = url.searchParams.get("download") === "true"
+    const page = Math.max(1, Math.trunc(Number(url.searchParams.get("page"))) || 1)
+    const pageSize = Math.min(100, Math.max(1, Math.trunc(Number(url.searchParams.get("pageSize"))) || 50))
+
+    const result = await listEligibleCustomers(id, {
+      categoryId,
+      search,
+      ...(download ? {} : { page, pageSize }),
+    })
+    return NextResponse.json(result)
   } catch (e) {
     console.error("Failed to list eligible customers:", e)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
@@ -115,6 +123,7 @@ export async function POST(
   }
 }
 
+/** Removes the given `ids`, or with `all: true` everyone (optionally only one `categoryId`). */
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -130,12 +139,20 @@ export async function DELETE(
     const body = await request.json().catch(() => ({}))
     const ids = Array.isArray(body.ids) ? (body.ids as string[]) : []
 
-    if (ids.length === 0) {
+    const all = body.all === true
+    if (all && body.categoryId !== undefined && (typeof body.categoryId !== "string" || !body.categoryId)) {
+      return NextResponse.json({ error: "Invalid category" }, { status: 400 })
+    }
+    const categoryId = all ? (body.categoryId as string | undefined) : undefined
+
+    if (!all && ids.length === 0) {
       return NextResponse.json({ error: "No customer ids provided" }, { status: 400 })
     }
 
     const result = await prisma.cashbackEligibleCustomer.deleteMany({
-      where: { merchantId, id: { in: ids } },
+      where: all
+        ? { merchantId, ...(categoryId ? { categoryId } : {}) }
+        : { merchantId, id: { in: ids } },
     })
 
     await writeAuditLog({
@@ -150,7 +167,7 @@ export async function DELETE(
 
       entityId: merchantId,
 
-      newValue: { deleted: result.count, ids: ids.slice(0, 50), actorTeamMemberId: user!.teamMemberId ?? undefined },
+      newValue: { deleted: result.count, ...(all ? { all, categoryId } : { ids: ids.slice(0, 50) }), actorTeamMemberId: user!.teamMemberId ?? undefined },
 
     })
 

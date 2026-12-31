@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/select"
 import { DateRangePicker, type DateRangeValue } from "@/components/ui/date-range-picker"
 import { useToast } from "@/hooks/use-toast"
-import { downloadCsv } from "@/lib/export-csv"
+import { downloadTextXlsx } from "@/lib/export-xlsx"
 import { endOfDay, startOfDay } from "date-fns"
 import {
   sanitizeAccountNumberInput,
@@ -64,6 +64,8 @@ import type {
 } from "@/lib/cashback/types"
 
 type Props = { merchantId: string }
+
+const CUSTOMERS_PAGE_SIZE = 50
 
 /**
  * Sends the picked days as instants in the viewer's own timezone — the start of
@@ -109,6 +111,14 @@ export function CashbackTab({ merchantId }: Props) {
   const [statusFilter, setStatusFilter] = useState("ALL")
   const [historyDateRange, setHistoryDateRange] = useState<DateRangeValue>({})
   const [customerSearch, setCustomerSearch] = useState("")
+  const [debouncedCustomerSearch, setDebouncedCustomerSearch] = useState("")
+  const [customerPage, setCustomerPage] = useState(1)
+  const [eligibleTotal, setEligibleTotal] = useState(0)
+  // Bumped after every config load so the customer list refreshes with it.
+  const [eligibleVersion, setEligibleVersion] = useState(0)
+  const eligibleRequestRef = useRef(0)
+  const [exportingCustomers, setExportingCustomers] = useState(false)
+  const [importErrors, setImportErrors] = useState<{ rowNumber: number; message: string }[]>([])
   const searchInputRef = useRef<HTMLInputElement>(null)
   const hadSearchFocusRef = useRef(false)
   const [categoryForm, setCategoryForm] = useState(emptyCategoryForm)
@@ -145,10 +155,7 @@ export function CashbackTab({ merchantId }: Props) {
   const loadInitialData = useCallback(async () => {
     setLoading(true)
     try {
-      const [cfgRes, eligRes] = await Promise.all([
-        fetch(`/api/merchants/${merchantId}/cashback`),
-        fetch(`/api/merchants/${merchantId}/cashback/eligible`),
-      ])
+      const cfgRes = await fetch(`/api/merchants/${merchantId}/cashback`)
       if (cfgRes.ok) {
         const cfg: CashbackConfigDto = await cfgRes.json()
         setConfig(cfg)
@@ -161,16 +168,42 @@ export function CashbackTab({ merchantId }: Props) {
           allCustomersMaxAmount: cfg.allCustomersMaxAmount?.toString() ?? "",
         })
       }
-      if (eligRes.ok) {
-        const data = await eligRes.json()
-        setEligible(data.customers ?? [])
-      }
     } catch {
       toast({ variant: "destructive", title: "Failed to load cashback settings" })
     } finally {
+      setEligibleVersion((v) => v + 1)
       setLoading(false)
     }
   }, [merchantId, toast])
+
+  const eligibleUrl = useCallback(
+    (extra: Record<string, string>) => {
+      const params = new URLSearchParams(extra)
+      if (debouncedCustomerSearch) params.set("search", debouncedCustomerSearch)
+      if (customerFilterCategoryId !== "all") params.set("categoryId", customerFilterCategoryId)
+      return `/api/merchants/${merchantId}/cashback/eligible?${params.toString()}`
+    },
+    [merchantId, debouncedCustomerSearch, customerFilterCategoryId]
+  )
+
+  const loadEligible = useCallback(async () => {
+    const requestId = ++eligibleRequestRef.current
+    try {
+      const res = await fetch(
+        eligibleUrl({ page: String(customerPage), pageSize: String(CUSTOMERS_PAGE_SIZE) })
+      )
+      if (!res.ok) throw new Error("Failed to load customers")
+      const data = await res.json()
+      // A newer search has started; drop this answer.
+      if (requestId !== eligibleRequestRef.current) return
+      setEligible(data.customers ?? [])
+      setEligibleTotal(data.total ?? 0)
+      setCustomerPage(data.page ?? 1)
+    } catch {
+      if (requestId !== eligibleRequestRef.current) return
+      toast({ variant: "destructive", title: "Failed to load customers" })
+    }
+  }, [eligibleUrl, customerPage, toast])
 
   const loadTransactions = useCallback(async () => {
     // Track if search input had focus before we start loading
@@ -210,7 +243,23 @@ export function CashbackTab({ merchantId }: Props) {
     return () => clearTimeout(timer)
   }, [searchQuery])
 
-  // Load initial data (config and eligible customers) on mount
+  // Debounce customer search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const next = customerSearch.trim()
+      if (next === debouncedCustomerSearch) return
+      setDebouncedCustomerSearch(next)
+      setCustomerPage(1)
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [customerSearch, debouncedCustomerSearch])
+
+  useEffect(() => {
+    if (eligibleVersion > 0) loadEligible()
+  }, [loadEligible, eligibleVersion])
+
+  // Load initial data on mount
   useEffect(() => {
     loadInitialData()
   }, [loadInitialData])
@@ -395,6 +444,7 @@ export function CashbackTab({ merchantId }: Props) {
         await loadTransactions()
         if (customerFilterCategoryId === category.id) {
           setCustomerFilterCategoryId("all")
+          setCustomerPage(1)
         }
         toast({ title: "Category removed" })
       },
@@ -532,13 +582,15 @@ export function CashbackTab({ merchantId }: Props) {
     }
   }
 
+  const groupTotal = (config?.categories ?? [])
+    .filter((c) => customerFilterCategoryId === "all" || c.id === customerFilterCategoryId)
+    .reduce((sum, c) => sum + c.eligibleCount, 0)
+  const customerTotalPages = Math.max(1, Math.ceil(eligibleTotal / CUSTOMERS_PAGE_SIZE))
+
   const requestClearGroupImports = () => {
     const categoryId =
       customerFilterCategoryId === "all" ? null : customerFilterCategoryId
-    const rows = eligible.filter(
-      (row) => !categoryId || row.categoryId === categoryId
-    )
-    if (rows.length === 0) {
+    if (groupTotal === 0) {
       toast({ title: "Nothing to clear", description: "No customers in this view." })
       return
     }
@@ -550,19 +602,20 @@ export function CashbackTab({ merchantId }: Props) {
 
     setConfirmState({
       title: "Clear imported customers?",
-      description: `Remove ${rows.length} customer(s) from ${groupLabel}? This only deletes eligibility records, not payment history.`,
+      description: `Remove ${groupTotal.toLocaleString()} customer(s) from ${groupLabel}? This only deletes eligibility records, not payment history.`,
       confirmLabel: "Clear imports",
       destructive: true,
       onConfirm: async () => {
         const res = await fetch(`/api/merchants/${merchantId}/cashback/eligible`, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: rows.map((r) => r.id) }),
+          body: JSON.stringify({ all: true, ...(categoryId ? { categoryId } : {}) }),
         })
         if (!res.ok) throw new Error("Failed to clear imports")
+        const { deleted } = await res.json()
         await loadInitialData()
         await loadTransactions()
-        toast({ title: "Imports cleared", description: `${rows.length} customer(s) removed.` })
+        toast({ title: "Imports cleared", description: `${deleted} customer(s) removed.` })
       },
     })
   }
@@ -605,6 +658,7 @@ export function CashbackTab({ merchantId }: Props) {
     }
 
     setImporting(true)
+    setImportErrors([])
     const fd = new FormData()
     fd.append("file", file)
     fd.append("categoryId", selectedCategoryId)
@@ -614,13 +668,19 @@ export function CashbackTab({ merchantId }: Props) {
         body: fd,
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || "Import failed")
+      const rowErrors: { rowNumber: number; message: string }[] = data.errors ?? []
+      setImportErrors(rowErrors)
+      if (!res.ok) throw new Error(data.error || rowErrors[0]?.message || "Import failed")
       toast({
-        title: "Import complete",
-        description: `${data.imported} imported, ${data.skipped} skipped`,
+        variant: data.imported === 0 && rowErrors.length > 0 ? "destructive" : "default",
+        title: rowErrors.length > 0 ? "Some rows were not imported" : "Import complete",
+        description: `${data.imported} imported, ${rowErrors.length} not imported`,
       })
-      setIsImportModalOpen(false)
-      setSelectedCategoryId("")
+      // Stay open when rows failed so the merchant can see which ones to fix.
+      if (rowErrors.length === 0) {
+        setIsImportModalOpen(false)
+        setSelectedCategoryId("")
+      }
       await loadInitialData()
       await loadTransactions()
     } catch (e: unknown) {
@@ -634,17 +694,12 @@ export function CashbackTab({ merchantId }: Props) {
     }
   }
 
-  const downloadTemplate = () => {
-    const headers = "phone,account"
-    const blob = new Blob([headers], { type: "text/csv" })
-    const url = window.URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.setAttribute("hidden", "")
-    a.setAttribute("href", url)
-    a.setAttribute("download", "customer_import_template.csv")
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
+  const downloadTemplate = async () => {
+    try {
+      await downloadTextXlsx("customer_import_template", ["phone", "account"])
+    } catch {
+      toast({ variant: "destructive", title: "Failed to download template" })
+    }
   }
 
   const exportTransactions = async () => {
@@ -727,28 +782,28 @@ export function CashbackTab({ merchantId }: Props) {
     )
   }
 
-  const customerQuery = customerSearch.trim().toLowerCase()
-  const groupEligible = eligible.filter(
-    (row) => customerFilterCategoryId === "all" || row.categoryId === customerFilterCategoryId
-  )
-  const filteredEligible = groupEligible.filter(
-    (row) =>
-      !customerQuery ||
-      [row.phone, row.accountNumber ?? "", row.categoryName].some((v) => v.toLowerCase().includes(customerQuery))
-  )
-
-  const exportEligible = () => {
-    downloadCsv(
-      "cashback_customers",
-      ["Phone number", "Account", "Assigned category", "Imported at"],
-      filteredEligible.map((row) => [
-        row.phone,
-        row.accountNumber,
-        row.categoryName,
-        new Date(row.importedAt).toLocaleString(),
-      ])
-    )
-    toast({ title: "Export complete", description: `Exported ${filteredEligible.length} customer(s).` })
+  const exportEligible = async () => {
+    setExportingCustomers(true)
+    try {
+      const res = await fetch(eligibleUrl({ download: "true" }))
+      if (!res.ok) throw new Error("Export failed")
+      const customers: CashbackEligibleCustomerDto[] = (await res.json()).customers ?? []
+      await downloadTextXlsx(
+        `cashback_customers-${new Date().toISOString().split("T")[0]}`,
+        ["Phone number", "Account", "Assigned category", "Imported at"],
+        customers.map((row) => [
+          row.phone,
+          row.accountNumber,
+          row.categoryName,
+          new Date(row.importedAt).toLocaleString(),
+        ])
+      )
+      toast({ title: "Export complete", description: `Exported ${customers.length} customer(s).` })
+    } catch {
+      toast({ variant: "destructive", title: "Export failed", description: "Try again" })
+    } finally {
+      setExportingCustomers(false)
+    }
   }
 
   return (
@@ -1132,12 +1187,12 @@ export function CashbackTab({ merchantId }: Props) {
                       size="sm"
                       className="rounded-xl h-9 border-amber-200 text-amber-800 hover:bg-amber-50"
                       onClick={exportEligible}
-                      disabled={filteredEligible.length === 0}
+                      disabled={eligibleTotal === 0 || exportingCustomers}
                     >
                       <Download className="h-3.5 w-3.5 mr-1.5" />
                       Export
                     </Button>
-                    {groupEligible.length > 0 && (
+                    {groupTotal > 0 && (
                       <Button
                         type="button"
                         variant="outline"
@@ -1161,7 +1216,13 @@ export function CashbackTab({ merchantId }: Props) {
                       <Plus className="h-3.5 w-3.5 mr-1.5" />
                       Add customer
                     </Button>
-                  <Dialog open={isImportModalOpen} onOpenChange={setIsImportModalOpen}>
+                  <Dialog
+                    open={isImportModalOpen}
+                    onOpenChange={(open) => {
+                      setIsImportModalOpen(open)
+                      setImportErrors([])
+                    }}
+                  >
                     <DialogTrigger asChild>
                       <Button className={THEME_BTN_SM}>
                         <Upload className="h-4 w-4 mr-2" /> Batch Import
@@ -1191,6 +1252,10 @@ export function CashbackTab({ merchantId }: Props) {
                           <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
                             <FileSpreadsheet className="h-3.5 w-3.5 text-amber-600" />
                             Columns: <span className="font-mono font-bold">phone, account</span> (optional)
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            Accounts must be 13 digits starting with 7000. Fill in the template and keep it as .xlsx:
+                            saving as CSV makes Excel shorten long account numbers.
                           </p>
                           <p className="text-[10px] text-slate-400">
                             CSV, TXT, XLS, or XLSX · max {formatFileSize(CASHBACK_LIMITS.importMaxBytes)} · up to{" "}
@@ -1252,6 +1317,19 @@ export function CashbackTab({ merchantId }: Props) {
                           {!selectedCategoryId && (
                             <p className="text-[10px] text-rose-500 text-center font-medium italic">Please select a group first to enable upload.</p>
                           )}
+                          {importErrors.length > 0 && (
+                            <div className="max-h-40 overflow-auto rounded-xl border border-rose-100 bg-rose-50/50 p-3 text-xs text-rose-700">
+                              <p className="mb-1 font-semibold">{importErrors.length} row(s) not imported</p>
+                              <ul className="stack-y-1">
+                                {importErrors.slice(0, 100).map((err, i) => (
+                                  <li key={i}>
+                                    Row {err.rowNumber}: {err.message}
+                                  </li>
+                                ))}
+                              </ul>
+                              {importErrors.length > 100 && <p className="mt-1">Showing the first 100.</p>}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </DialogContent>
@@ -1260,7 +1338,13 @@ export function CashbackTab({ merchantId }: Props) {
                   </div>
 
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                    <Select value={customerFilterCategoryId} onValueChange={setCustomerFilterCategoryId}>
+                    <Select
+                      value={customerFilterCategoryId}
+                      onValueChange={(value) => {
+                        setCustomerFilterCategoryId(value)
+                        setCustomerPage(1)
+                      }}
+                    >
                       <SelectTrigger
                         aria-label="Show group"
                         className="h-9 rounded-xl border-amber-200/80 bg-white text-xs font-semibold text-[#754319] shadow-xs sm:w-48"
@@ -1301,7 +1385,7 @@ export function CashbackTab({ merchantId }: Props) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-50">
-                        {filteredEligible.map((row) => (
+                        {eligible.map((row) => (
                           <tr key={row.id} className="hover:bg-amber-50/20 transition-colors">
                             <td className="p-3 font-mono text-xs">{row.phone}</td>
                             <td className="p-3 font-mono text-xs">{row.accountNumber ?? "—"}</td>
@@ -1336,13 +1420,13 @@ export function CashbackTab({ merchantId }: Props) {
                             </td>
                           </tr>
                         ))}
-                        {filteredEligible.length === 0 && (
+                        {eligible.length === 0 && (
                           <tr>
                             <td colSpan={4} className="p-12 text-center">
                               <div className="flex flex-col items-center gap-2">
                                 <Users className="h-10 w-10 text-slate-200" />
                                 <p className="text-sm text-slate-400 font-medium">
-                                  {customerQuery
+                                  {debouncedCustomerSearch
                                     ? "No customers match your search."
                                     : customerFilterCategoryId === "all"
                                       ? "No eligible customers found."
@@ -1355,6 +1439,39 @@ export function CashbackTab({ merchantId }: Props) {
                       </tbody>
                     </table>
                   </div>
+                  {eligibleTotal > 0 && (
+                    <div className="mt-4 flex items-center justify-between gap-3">
+                      <p className="text-xs text-slate-500">
+                        Showing {(customerPage - 1) * CUSTOMERS_PAGE_SIZE + 1}-
+                        {Math.min(customerPage * CUSTOMERS_PAGE_SIZE, eligibleTotal)} of {eligibleTotal}
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Previous page"
+                          disabled={customerPage <= 1}
+                          onClick={() => setCustomerPage((p) => Math.max(1, p - 1))}
+                          className="h-8 w-8 rounded-lg"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </Button>
+                        <span className="text-xs text-slate-500">
+                          {customerPage} / {customerTotalPages}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Next page"
+                          disabled={customerPage >= customerTotalPages}
+                          onClick={() => setCustomerPage((p) => Math.min(customerTotalPages, p + 1))}
+                          className="h-8 w-8 rounded-lg"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </TabsContent>

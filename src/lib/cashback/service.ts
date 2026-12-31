@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma"
-import type { CashbackMode } from "@prisma/client"
+import type { CashbackMode, Prisma } from "@prisma/client"
 import { CashbackProcessingStatus } from "@prisma/client"
 import type {
   CashbackCategoryDto,
@@ -171,29 +171,42 @@ export async function listCashbackLogs(cashbackTransactionId: string, merchantId
   }))
 }
 
+/** One page of eligible customers; omit pageSize to get every match. */
 export async function listEligibleCustomers(
   merchantId: string,
-  options?: { categoryId?: string; search?: string; limit?: number }
-): Promise<CashbackEligibleCustomerDto[]> {
+  options?: { categoryId?: string; search?: string; page?: number; pageSize?: number }
+): Promise<{ customers: CashbackEligibleCustomerDto[]; total: number; page: number }> {
+  const search = options?.search?.trim() ?? ""
+  // Phones are stored as +251…, so drop the leading 0 of a locally written number.
+  const digits = /^[\d\s+()-]+$/.test(search) ? search.replace(/\D/g, "") : ""
+  const phoneDigits = digits.replace(/^0/, "")
+
+  const where: Prisma.CashbackEligibleCustomerWhereInput = {
+    merchantId,
+    ...(options?.categoryId ? { categoryId: options.categoryId } : {}),
+    ...(search
+      ? {
+          OR: [
+            { category: { name: { contains: search, mode: "insensitive" } } },
+            ...(digits ? [{ accountNumber: { contains: digits } }] : []),
+            ...(phoneDigits ? [{ phone: { contains: phoneDigits } }] : []),
+          ],
+        }
+      : {}),
+  }
+
+  const total = await prisma.cashbackEligibleCustomer.count({ where })
+  const pageSize = options?.pageSize
+  const page = pageSize ? Math.min(Math.max(1, options?.page ?? 1), Math.max(1, Math.ceil(total / pageSize))) : 1
+
   const rows = await prisma.cashbackEligibleCustomer.findMany({
-    where: {
-      merchantId,
-      ...(options?.categoryId ? { categoryId: options.categoryId } : {}),
-      ...(options?.search
-        ? {
-            OR: [
-              { phone: { contains: options.search } },
-              { accountNumber: { contains: options.search.replace(/\D/g, "") } },
-            ],
-          }
-        : {}),
-    },
-    orderBy: { importedAt: "desc" },
-    take: options?.limit ?? 200,
+    where,
+    orderBy: [{ importedAt: "desc" }, { id: "asc" }],
+    ...(pageSize ? { take: pageSize, skip: (page - 1) * pageSize } : {}),
     include: { category: { select: { name: true } } },
   })
 
-  return rows.map((r) => ({
+  const customers = rows.map((r) => ({
     id: r.id,
     phone: r.phone,
     accountNumber: r.accountNumber,
@@ -201,6 +214,8 @@ export async function listEligibleCustomers(
     categoryName: r.category.name,
     importedAt: r.importedAt.toISOString(),
   }))
+
+  return { customers, total, page }
 }
 
 export type UpdateCashbackConfigInput = {

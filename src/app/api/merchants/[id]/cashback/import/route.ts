@@ -84,6 +84,13 @@ export async function POST(
     const seenInBatch = new Set<string>()
 
     for (const row of parsed.rows) {
+      // Cashback is paid to this account, so never store a damaged one.
+      if (row.accountError) {
+        skipped++
+        errors.push({ rowNumber: row.rowNumber, message: row.accountError })
+        continue
+      }
+
       if (conflictMap.has(row.phone)) {
         skipped++
         errors.push({
