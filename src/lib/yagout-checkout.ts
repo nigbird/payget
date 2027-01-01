@@ -2,6 +2,7 @@ import { db, type Transaction } from "@/lib/db"
 import { prisma } from "@/lib/prisma"
 import { createYagoutSession, getYagoutSession, isYagoutCheckoutUrl } from "@/lib/yagout-api"
 import { resolveYagoutConfigForTransaction } from "@/lib/yagout-client"
+import { yagoutCallLogger } from "@/lib/yagout-log"
 import { yagoutRequestId, type YagoutAttempt } from "@/lib/yagout-outcome"
 import { applyYagoutSession } from "@/lib/yagout-settlement"
 
@@ -19,13 +20,14 @@ export type YagoutCheckout =
  */
 export async function openYagoutCheckout(tx: Transaction, baseUrl: string): Promise<YagoutCheckout> {
   const config = await resolveYagoutConfigForTransaction(tx)
+  const observe = yagoutCallLogger(tx, config)
   const yagout = tx.userCredentials?.yagout ?? {}
   const attempts: YagoutAttempt[] = yagout.attempts ?? []
   const previous = attempts.at(-1)
 
   let attemptNumber = Math.max(attempts.length, 1)
   if (previous) {
-    const session = await getYagoutSession(config, previous.requestId)
+    const session = await getYagoutSession(config, previous.requestId, observe)
     if (session?.status === "open" || session?.status === "pending") {
       const url = session.checkoutUrl ?? previous.checkoutUrl
       if (isYagoutCheckoutUrl(url)) return { kind: "redirect", url }
@@ -55,7 +57,7 @@ export async function openYagoutCheckout(tx: Transaction, baseUrl: string): Prom
     successUrl: returnUrl("success"),
     failUrl: returnUrl("fail"),
     cancelUrl: returnUrl("cancel"),
-  })
+  }, observe)
   if (session.requestId !== requestId || !isYagoutCheckoutUrl(session.checkoutUrl)) {
     throw new Error(`YagoutPay returned an unusable session for ${requestId} (status ${session.status})`)
   }

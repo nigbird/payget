@@ -61,6 +61,27 @@ export type YagoutSession = {
   paymentMethod: string | null
 }
 
+/** One request to YagoutPay and its answer, unmasked: observers must strip secrets. */
+export type YagoutCall = {
+  step: "auth" | "checkout" | "lookup"
+  method: "GET" | "POST"
+  endpoint: string
+  /** 0 when no response arrived. */
+  httpStatus: number
+  request: unknown
+  response: unknown
+  error?: { code: string; message: string }
+}
+
+/** Told about each call as it finishes. Must not throw. */
+export type YagoutObserver = (call: YagoutCall) => void
+
+type CallInput = Pick<YagoutCall, "step" | "method" | "endpoint"> & {
+  /** Sent as JSON on a POST; on a GET it only describes the lookup to observers. */
+  payload: Record<string, unknown>
+  headers?: Record<string, string>
+}
+
 function baseUrlFor(credentials: YagoutCredentials): string {
   const mode = yagoutModeOf(credentials)
   if (!mode) {
@@ -69,12 +90,31 @@ function baseUrlFor(credentials: YagoutCredentials): string {
   return mode === "live" ? LIVE_BASE_URL : SANDBOX_BASE_URL
 }
 
-async function call(url: string, init: RequestInit): Promise<Record<string, any>> {
+async function call(
+  credentials: YagoutCredentials,
+  input: CallInput,
+  observe?: YagoutObserver,
+): Promise<Record<string, any>> {
+  const { step, method, endpoint, payload } = input
+  const url = `${baseUrlFor(credentials)}${endpoint}`
+  const report = (httpStatus: number, response: unknown, error?: YagoutApiError) =>
+    observe?.({
+      step,
+      method,
+      endpoint,
+      httpStatus,
+      request: payload,
+      response,
+      ...(error ? { error: { code: error.code, message: error.message } } : {}),
+    })
+
   let response: Response
   let text: string
   try {
     response = await fetch(url, {
-      ...init,
+      method,
+      headers: { ...input.headers, ...(method === "POST" ? { "Content-Type": "application/json" } : {}) },
+      ...(method === "POST" ? { body: JSON.stringify(payload) } : {}),
       cache: "no-store",
       redirect: "error",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -82,7 +122,9 @@ async function call(url: string, init: RequestInit): Promise<Record<string, any>
     text = await response.text()
   } catch (error) {
     const detail = error instanceof Error ? error.message : "network error"
-    throw new YagoutApiError(0, "network_error", `Could not reach YagoutPay: ${detail}`)
+    const failure = new YagoutApiError(0, "network_error", `Could not reach YagoutPay: ${detail}`)
+    report(0, null, failure)
+    throw failure
   }
 
   let body: any = null
@@ -96,23 +138,29 @@ async function call(url: string, init: RequestInit): Promise<Record<string, any>
     const code = typeof body?.error === "string" ? body.error : "unexpected_response"
     const message =
       typeof body?.message === "string" ? body.message : `YagoutPay returned HTTP ${response.status} (${code})`
-    throw new YagoutApiError(response.status, code, message)
+    const failure = new YagoutApiError(response.status, code, message)
+    report(response.status, body ?? { unreadableBody: text.slice(0, 2000) }, failure)
+    throw failure
   }
+  report(response.status, body)
   return body
 }
 
 /** Exchanges the key pair for an access token. Never cached; see accessToken. */
 export async function requestYagoutToken(
   credentials: YagoutCredentials,
+  observe?: YagoutObserver,
 ): Promise<{ token: string; expiresInSeconds: number }> {
-  const body = await call(`${baseUrlFor(credentials)}/auth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      client_id: credentials.publishableKey,
-      client_secret: credentials.secretKey,
-    }),
-  })
+  const body = await call(
+    credentials,
+    {
+      step: "auth",
+      method: "POST",
+      endpoint: "/auth/token",
+      payload: { client_id: credentials.publishableKey, client_secret: credentials.secretKey },
+    },
+    observe,
+  )
   if (typeof body.access_token !== "string" || !body.access_token) {
     throw new YagoutApiError(200, "unexpected_response", "YagoutPay returned no access token")
   }
@@ -134,14 +182,14 @@ function cacheKey(credentials: YagoutCredentials): string {
 }
 
 /** YagoutPay rate-limits token requests, so one token is shared until it nears expiry. */
-function accessToken(credentials: YagoutCredentials): Promise<string> {
+function accessToken(credentials: YagoutCredentials, observe?: YagoutObserver): Promise<string> {
   const key = cacheKey(credentials)
   const cached = tokenCache.get(key)
   if (cached && Date.now() < cached.renewAt) return cached.token
 
   const entry: CachedToken = {
     renewAt: Date.now() + REQUEST_TIMEOUT_MS,
-    token: requestYagoutToken(credentials).then(
+    token: requestYagoutToken(credentials, observe).then(
       ({ token, expiresInSeconds }) => {
         entry.renewAt = Date.now() + expiresInSeconds * 1000 - TOKEN_RENEWAL_MARGIN_MS
         return token
@@ -158,17 +206,15 @@ function accessToken(credentials: YagoutCredentials): Promise<string> {
 
 async function authorized(
   credentials: YagoutCredentials,
-  path: string,
-  init: { method: string; body?: string },
+  input: Omit<CallInput, "headers">,
+  observe?: YagoutObserver,
 ): Promise<Record<string, any>> {
   const send = async () =>
-    call(`${baseUrlFor(credentials)}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${await accessToken(credentials)}`,
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-      },
-    })
+    call(
+      credentials,
+      { ...input, headers: { Authorization: `Bearer ${await accessToken(credentials, observe)}` } },
+      observe,
+    )
 
   try {
     return await send()
@@ -214,20 +260,27 @@ export async function createYagoutSession(
     failUrl: string
     cancelUrl: string
   },
+  observe?: YagoutObserver,
 ): Promise<YagoutSession> {
   const phone = normalizeYagoutPhone(input.customerPhone)
-  const body = await authorized(credentials, "/checkout/sessions", {
-    method: "POST",
-    body: JSON.stringify({
-      requestId: input.requestId,
-      amount: Number(input.amount.toFixed(2)),
-      ...(input.description?.trim() ? { description: input.description.trim().slice(0, 500) } : {}),
-      ...(phone ? { customerPhone: phone } : {}),
-      successUrl: input.successUrl,
-      failUrl: input.failUrl,
-      cancelUrl: input.cancelUrl,
-    }),
-  })
+  const body = await authorized(
+    credentials,
+    {
+      step: "checkout",
+      method: "POST",
+      endpoint: "/checkout/sessions",
+      payload: {
+        requestId: input.requestId,
+        amount: Number(input.amount.toFixed(2)),
+        ...(input.description?.trim() ? { description: input.description.trim().slice(0, 500) } : {}),
+        ...(phone ? { customerPhone: phone } : {}),
+        successUrl: input.successUrl,
+        failUrl: input.failUrl,
+        cancelUrl: input.cancelUrl,
+      },
+    },
+    observe,
+  )
   return toSession(body)
 }
 
@@ -235,12 +288,18 @@ export async function createYagoutSession(
 export async function getYagoutSession(
   credentials: YagoutCredentials,
   requestId: string,
+  observe?: YagoutObserver,
 ): Promise<YagoutSession | null> {
   try {
     const body = await authorized(
       credentials,
-      `/checkout/sessions/by-request/${encodeURIComponent(requestId)}`,
-      { method: "GET" },
+      {
+        step: "lookup",
+        method: "GET",
+        endpoint: `/checkout/sessions/by-request/${encodeURIComponent(requestId)}`,
+        payload: { requestId },
+      },
+      observe,
     )
     return toSession(body)
   } catch (error) {

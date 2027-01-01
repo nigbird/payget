@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { resolveYagoutConfigForAccount } from "@/lib/yagout-client"
+import { logYagoutWebhook } from "@/lib/yagout-log"
 import { referenceFromYagoutRequestId } from "@/lib/yagout-outcome"
 import { syncYagoutPayment } from "@/lib/yagout-settlement"
 import { verifyYagoutWebhook } from "@/lib/yagout-webhook"
@@ -46,11 +47,12 @@ export async function POST(
   const type = typeof event?.type === "string" ? event.type : ""
   const requestId = typeof event?.data?.requestId === "string" ? event.data.requestId : ""
 
-  if (!/^(payment|checkout)\./.test(type) || !requestId) {
+  const notHandled = () => {
     // Refunds and disputes are not handled yet, so leave a trace for support.
     console.warn("[YAGOUT] Webhook not handled", { account, type, id: event?.id, requestId })
     return NextResponse.json({ received: true })
   }
+  if (!requestId) return notHandled()
 
   try {
     const reference = referenceFromYagoutRequestId(requestId)
@@ -60,6 +62,9 @@ export async function POST(
       console.warn("[YAGOUT] Webhook for a payment this account does not own", { account, type, requestId })
       return NextResponse.json({ received: true })
     }
+
+    logYagoutWebhook(tx, config, account, event)
+    if (!/^(payment|checkout)\./.test(type)) return notHandled()
 
     const result = await syncYagoutPayment(reference, {
       source: "yagout_webhook",

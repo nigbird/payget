@@ -5,6 +5,7 @@ import { runPostSettlementEffects, type SettlementSource } from "@/lib/payment-s
 import { prisma } from "@/lib/prisma"
 import { getYagoutSession, type YagoutSession } from "@/lib/yagout-api"
 import { resolveYagoutConfigForTransaction } from "@/lib/yagout-client"
+import { yagoutCallLogger } from "@/lib/yagout-log"
 import { decideYagoutOutcome, yagoutRequestId } from "@/lib/yagout-outcome"
 
 /**
@@ -55,11 +56,12 @@ export async function syncYagoutPayment(
   }
 
   const config = await resolveYagoutConfigForTransaction(tx)
+  const observe = yagoutCallLogger(tx, config)
   // Newest first, but every session is asked: an older one can be paid late.
   const toCheck = options.requestId ? [options.requestId] : [...known].reverse()
   let result: YagoutSettlementResult = { action: "none", status: tx.status, reason: "SESSION_NOT_FOUND" }
   for (const requestId of toCheck) {
-    const session = await getYagoutSession(config, requestId)
+    const session = await getYagoutSession(config, requestId, observe)
     if (!session || session.requestId !== requestId) continue
     const applied = await applyYagoutSession(tx.id, session, options)
     if (applied.action !== "none" || result.reason === "SESSION_NOT_FOUND") result = applied
