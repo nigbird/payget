@@ -91,9 +91,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         : checked.reward
   }
 
+  // Resuming is a new activation: a payment made during the pause but settled
+  // after it must not count. Customers keep the progress they already had.
+  const resumed = before.status === "PAUSED" && changes.status === "ACTIVE"
+
   const program = await prisma.loyaltyProgram.update({
     where: { id: before.id },
-    data: { ...changes, ...reward },
+    data: { ...changes, ...reward, ...(resumed ? { activatedAt: new Date() } : {}) },
   })
 
   const pick = (p: typeof before) => Object.fromEntries(AUDITED_FIELDS.map((k) => [k, p[k]]))
