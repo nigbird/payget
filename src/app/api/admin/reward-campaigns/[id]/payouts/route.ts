@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { requireAuthUser, userHasAnyPermission } from "@/lib/request-auth"
 import { maskAccount } from "@/lib/utils"
 import { REWARD_VIEW_PERMISSIONS } from "@/lib/rewards/campaigns"
+import { needsStatementCheck, unconfirmedTransferWhere } from "@/lib/transfer-outcome"
 
 const STATUSES = new Set<RewardPayoutStatus>(["PROCESSING", "COMPLETED", "FAILED", "SKIPPED"])
 const LIMIT = 500
@@ -17,11 +18,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   try {
     const { id } = await params
-    const statusParam = new URL(request.url).searchParams.get("status") as RewardPayoutStatus | null
-    const status = statusParam && STATUSES.has(statusParam) ? statusParam : undefined
+    const statusParam = new URL(request.url).searchParams.get("status")
+    const statusWhere =
+      statusParam === "UNCONFIRMED"
+        ? unconfirmedTransferWhere()
+        : STATUSES.has(statusParam as RewardPayoutStatus)
+          ? { status: statusParam as RewardPayoutStatus }
+          : {}
 
     const payouts = await prisma.rewardPayout.findMany({
-      where: { campaignId: id, ...(status ? { status } : {}) },
+      where: { campaignId: id, ...statusWhere },
       orderBy: { createdAt: "desc" },
       take: LIMIT,
     })
@@ -47,6 +53,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         percent: p.percent,
         rewardAmount: p.rewardAmount,
         status: p.status,
+        needsCheck: needsStatementCheck(p),
         failureReason: p.failureReason,
         providerRef: p.providerRef,
       })),

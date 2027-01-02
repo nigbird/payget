@@ -57,6 +57,7 @@ type Campaign = {
   paidAmount: number
   paidCount: number
   failedCount: number
+  unconfirmedCount: number
 }
 
 type Payout = {
@@ -71,6 +72,8 @@ type Payout = {
   percent: number
   rewardAmount: number
   status: "PROCESSING" | "COMPLETED" | "FAILED" | "SKIPPED"
+  /** The bank may already have sent this; its statement must be checked first. */
+  needsCheck: boolean
   failureReason: string | null
   providerRef: string | null
 }
@@ -116,7 +119,8 @@ function StatusBadge({ campaign }: { campaign: Pick<Campaign, "status" | "expire
   }
 }
 
-function PayoutStatusBadge({ status }: { status: Payout["status"] }) {
+function PayoutStatusBadge({ status, needsCheck }: Pick<Payout, "status" | "needsCheck">) {
+  if (needsCheck) return <Badge variant="outline" className="text-amber-800 border-amber-300 bg-amber-100">Unconfirmed</Badge>
   switch (status) {
     case "COMPLETED":
       return <Badge className="bg-emerald-500">Paid</Badge>
@@ -173,6 +177,9 @@ export default function RewardCampaignsPage() {
   const [payoutStatus, setPayoutStatus] = useState("all")
   const [payoutsLoading, setPayoutsLoading] = useState(false)
   const [retrying, setRetrying] = useState<string | null>(null)
+  const [resolving, setResolving] = useState<Payout | null>(null)
+  const [resolveFt, setResolveFt] = useState("")
+  const [notOnStatement, setNotOnStatement] = useState(false)
 
   const loadCampaigns = useCallback(async () => {
     try {
@@ -325,20 +332,50 @@ export default function RewardCampaignsPage() {
     }
   }
 
-  const retryPayout = async (payout: Payout) => {
+  const retryPayout = async (payout: Payout, statementChecked = false) => {
     setRetrying(payout.id)
     try {
-      const response = await fetch(`/api/admin/reward-campaigns/payouts/${payout.id}/retry`, { method: "POST" })
+      const response = await fetch(`/api/admin/reward-campaigns/payouts/${payout.id}/retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ statementChecked }),
+      })
       if (!response.ok) {
         toast({ variant: "destructive", title: "Retry failed", description: await readError(response, "Please try again.") })
+        // The list may be out of date, e.g. it only now needs a statement check.
+        if (selected) loadPayouts(selected.id, payoutStatus)
         return
       }
+      setResolving(null)
       const result = await response.json()
       toast(
         result.status === "COMPLETED"
           ? { title: "Payout sent" }
+          : result.status === "PROCESSING"
+          ? { variant: "destructive", title: "Payout unconfirmed", description: "The bank may have sent it. Check the bank statement before trying again." }
           : { variant: "destructive", title: "Payout failed again", description: result.failureReason ?? undefined }
       )
+      if (selected) loadPayouts(selected.id, payoutStatus)
+      loadCampaigns()
+    } finally {
+      setRetrying(null)
+    }
+  }
+
+  const markPaid = async (payout: Payout) => {
+    setRetrying(payout.id)
+    try {
+      const response = await fetch(`/api/admin/reward-campaigns/payouts/${payout.id}/mark-paid`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ftNumber: resolveFt }),
+      })
+      if (!response.ok) {
+        toast({ variant: "destructive", title: "Could not mark as paid", description: await readError(response, "Please try again.") })
+        return
+      }
+      setResolving(null)
+      toast({ title: "Payout marked as paid" })
       if (selected) loadPayouts(selected.id, payoutStatus)
       loadCampaigns()
     } finally {
@@ -512,6 +549,7 @@ export default function RewardCampaignsPage() {
                       <div>
                         {c.paidCount} payouts
                         {c.failedCount > 0 && <span className="text-red-600"> · {c.failedCount} not paid</span>}
+                        {c.unconfirmedCount > 0 && <span className="text-amber-800"> · {c.unconfirmedCount} to check</span>}
                       </div>
                     </TableCell>
                     <TableCell className="py-4 align-middle text-right pr-6">
@@ -589,6 +627,7 @@ export default function RewardCampaignsPage() {
                     <SelectItem value="FAILED">Failed</SelectItem>
                     <SelectItem value="SKIPPED">Skipped</SelectItem>
                     <SelectItem value="PROCESSING">Processing</SelectItem>
+                    <SelectItem value="UNCONFIRMED">Unconfirmed</SelectItem>
                   </SelectContent>
                 </Select>
                 <Button variant="outline" className="h-10 rounded-2xl border-black/10 bg-white" onClick={() => setSelected(null)}>
@@ -642,11 +681,24 @@ export default function RewardCampaignsPage() {
                         <div className="text-slate-500">{p.percent}%</div>
                       </TableCell>
                       <TableCell className="py-3 text-xs">
-                        <PayoutStatusBadge status={p.status} />
+                        <PayoutStatusBadge status={p.status} needsCheck={p.needsCheck} />
+                        {p.needsCheck && <div className="mt-1 max-w-[220px] text-[11px] text-amber-800">May already be paid. Check the bank statement.</div>}
                         {p.failureReason && <div className="mt-1 max-w-[220px] text-[11px] text-red-600">{p.failureReason}</div>}
                       </TableCell>
                       <TableCell className="py-3 text-right pr-6">
-                        {canManage && (p.status === "FAILED" || p.status === "SKIPPED") && (
+                        {canManage && p.needsCheck && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-9 rounded-2xl border-amber-300 bg-white hover:bg-amber-50/50 gap-2"
+                            disabled={retrying === p.id}
+                            onClick={() => { setResolveFt(""); setNotOnStatement(false); setResolving(p) }}
+                          >
+                            <AlertCircle className="h-3.5 w-3.5" />
+                            Resolve
+                          </Button>
+                        )}
+                        {canManage && !p.needsCheck && (p.status === "FAILED" || p.status === "SKIPPED") && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -773,6 +825,44 @@ export default function RewardCampaignsPage() {
               {reasonAction?.action === "stop" ? "Stop Campaign" : "Reject"}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Unconfirmed payout */}
+      <Dialog open={!!resolving} onOpenChange={(open) => !open && !retrying && setResolving(null)}>
+        <DialogContent className="max-w-md border border-slate-100 bg-white p-0 rounded-2xl shadow-xs">
+          <DialogHeader className="p-6 border-b border-slate-50">
+            <DialogTitle className="text-xl font-medium text-slate-800">Resolve Unconfirmed Payout</DialogTitle>
+            <DialogDescription className="text-slate-500">
+              We don&apos;t know if the bank sent this money. Look for it on the funding account&apos;s statement first.
+            </DialogDescription>
+          </DialogHeader>
+          {resolving && (
+            <div className="stack-y-4 px-4 sm:px-6 py-4">
+              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
+                <div className="font-semibold text-slate-950">{money(resolving.rewardAmount)}</div>
+                <div>To {resolving.beneficiaryName ?? "—"}{resolving.creditAccount && <> · <span className="font-mono">{resolving.creditAccount}</span></>}</div>
+                <div>Created {new Date(resolving.createdAt).toLocaleString()}</div>
+              </div>
+              <div className="stack-y-1.5">
+                <Label htmlFor="resolveFt" className="text-xs font-medium text-slate-500">It is on the statement: FT number</Label>
+                <Input id="resolveFt" className={inputClass} maxLength={100} value={resolveFt} onChange={(e) => setResolveFt(e.target.value)} />
+                <Button type="button" disabled={!resolveFt.trim() || !!retrying} onClick={() => markPaid(resolving)} className={primaryButtonClass}>
+                  Mark as Paid
+                </Button>
+              </div>
+              <div className="stack-y-1.5 border-t border-slate-100 pt-4">
+                <label className="flex items-start gap-2 text-xs text-slate-700">
+                  <Checkbox checked={notOnStatement} onCheckedChange={(v) => setNotOnStatement(v === true)} />
+                  I checked the statement and this money was not sent.
+                </label>
+                <Button type="button" variant="outline" disabled={!notOnStatement || !!resolveFt.trim() || !!retrying} onClick={() => retryPayout(resolving, true)} className={cancelButtonClass}>
+                  {retrying === resolving.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Send Again
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

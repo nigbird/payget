@@ -9,6 +9,7 @@ import {
   parseCampaignInput,
   toCampaignDto,
 } from "@/lib/rewards/campaigns"
+import { unconfirmedTransferWhere } from "@/lib/transfer-outcome"
 
 export async function GET(request: Request) {
   const user = await requireAuthUser(request)
@@ -18,11 +19,16 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [campaigns, totals, config] = await Promise.all([
+    const [campaigns, totals, unconfirmed, config] = await Promise.all([
       prisma.rewardCampaign.findMany({ include: campaignUserInclude, orderBy: { createdAt: "desc" } }),
       prisma.rewardPayout.groupBy({
         by: ["campaignId", "status"],
         _sum: { rewardAmount: true },
+        _count: { _all: true },
+      }),
+      prisma.rewardPayout.groupBy({
+        by: ["campaignId"],
+        where: unconfirmedTransferWhere(),
         _count: { _all: true },
       }),
       prisma.systemConfig.findFirst({
@@ -47,6 +53,8 @@ export async function GET(request: Request) {
       byCampaign.set(t.campaignId, entry)
     }
 
+    const unconfirmedByCampaign = new Map(unconfirmed.map((u) => [u.campaignId, u._count._all]))
+
     let pendingFunding: { account: string; requestedById: string | null; requestedByName: string | null; requestedAt: string | null } | null = null
     if (config?.rewardFundingAccountPending) {
       const requester = config.rewardFundingAccountRequestedBy
@@ -63,7 +71,10 @@ export async function GET(request: Request) {
     return NextResponse.json({
       fundingAccount: config?.rewardFundingAccount ?? null,
       pendingFunding,
-      campaigns: campaigns.map((c) => toCampaignDto(c, byCampaign.get(c.id))),
+      campaigns: campaigns.map((c) => ({
+        ...toCampaignDto(c, byCampaign.get(c.id)),
+        unconfirmedCount: unconfirmedByCampaign.get(c.id) ?? 0,
+      })),
     })
   } catch (e) {
     console.error("Failed to load reward campaigns:", e)

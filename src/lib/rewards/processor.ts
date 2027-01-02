@@ -162,10 +162,14 @@ export async function processRewardsForSettlement(paymentTransactionId: string) 
   }
 }
 
-/** Sends one payout to the bank. Used for the first attempt and for retries. */
+/**
+ * Sends one payout to the bank. Used for the first attempt and for retries.
+ * The caller must just have set the row to PROCESSING. When the bank doesn't
+ * clearly pay or refuse, it stays PROCESSING (see lib/transfer-outcome.ts).
+ */
 export async function executeRewardTransfer(payoutId: string) {
   const payout = await prisma.rewardPayout.findUnique({ where: { id: payoutId } })
-  if (!payout || payout.status === "COMPLETED") return payout
+  if (!payout || payout.status !== "PROCESSING") return payout
 
   const fail = (reason: string) =>
     prisma.rewardPayout.update({
@@ -196,12 +200,21 @@ export async function executeRewardTransfer(payoutId: string) {
           processedAt: new Date(),
         },
       })
-    : await fail(result.error ?? "Transfer failed.")
+    : result.unconfirmed
+      ? await prisma.rewardPayout.update({
+          where: { id: payout.id },
+          data: { failureReason: result.error ?? "The bank did not confirm the transfer." },
+        })
+      : await fail(result.error ?? "Transfer failed.")
 
   await writeAuditLog({
     request: new Request("http://localhost/internal/rewards"),
     userId: null,
-    action: result.success ? "REWARD_PAYOUT_COMPLETED" : "REWARD_PAYOUT_FAILED",
+    action: result.success
+      ? "REWARD_PAYOUT_COMPLETED"
+      : result.unconfirmed
+        ? "REWARD_PAYOUT_UNCONFIRMED"
+        : "REWARD_PAYOUT_FAILED",
     entityType: "REWARD_PAYOUT",
     entityId: payout.id,
     newValue: {

@@ -3,7 +3,14 @@ import { prisma } from '@/lib/prisma';
 import { requireAuthUser, userHasPermission } from '@/lib/request-auth';
 import { requireCsrf } from '@/lib/request-security';
 import { writeAuditLog } from '@/lib/audit-log';
-import { executeTransferForTransaction } from '@/lib/cashback/processor';
+import { retryCashbackTransfer } from '@/lib/cashback/processor';
+import {
+  STATEMENT_CHECKED_PREFIX,
+  STATEMENT_CHECK_REQUIRED_ERROR,
+  isTransferInFlight,
+  needsStatementCheck,
+  unconfirmedTransferWhere,
+} from '@/lib/transfer-outcome';
 import { createIfNoPendingRequest, PENDING_REQUEST_EXISTS_ERROR } from '@/lib/reconciliation-request-lock';
 import { paymentFt } from '@/lib/payment-channel';
 
@@ -22,13 +29,24 @@ const CHANNEL_SQL: Record<string, { method: string | null; origin: string | null
   MPGS: { method: 'MPGS', origin: null, qr: null },
 };
 
+/** The cashback may already have been paid; see lib/transfer-outcome.ts. */
+function cashbackNeedsCheck(row: {
+  status: string;
+  failureReason: string | null;
+  updatedAt: Date;
+  providerCreditRef: string | null;
+  providerDebitRef: string | null;
+}) {
+  return needsStatementCheck({ ...row, providerRef: row.providerCreditRef ?? row.providerDebitRef });
+}
+
 /**
  * Attaches the payment's channel, FT, status and source to each cashback row.
  * For YagoutPay the source is the gateway the customer paid through (pg_name /
  * paymode from the return), which is what separates NIB-via-Yagout from other
  * banks/wallets.
  */
-async function withPaymentSource<T extends { paymentTransactionId: string }>(rows: T[]) {
+async function withPaymentSource<T extends { paymentTransactionId: string } & Parameters<typeof cashbackNeedsCheck>[0]>(rows: T[]) {
   if (rows.length === 0) return [];
   const payments = await prisma.transaction.findMany({
     where: { id: { in: rows.map((r) => r.paymentTransactionId) } },
@@ -52,6 +70,7 @@ async function withPaymentSource<T extends { paymentTransactionId: string }>(row
       | undefined;
     return {
       ...row,
+      needsCheck: cashbackNeedsCheck(row),
       paymentMethod: payment?.paymentMethod ?? null,
       paymentOrigin: payment?.origin ?? null,
       paymentStatus: payment?.status ?? null,
@@ -103,6 +122,11 @@ export async function GET(request: Request) {
     if (status && CASHBACK_STATUSES.includes(status)) {
       where.status = status;
       delete where.NOT; // Remove the NOT clause if status is explicitly set
+    }
+
+    if (status === 'UNCONFIRMED') {
+      // AND, because the search filter below sets its own OR.
+      where.AND = [unconfirmedTransferWhere()];
     }
 
     if (dateFrom || dateTo) {
@@ -337,6 +361,24 @@ export async function POST(request: Request) {
         );
       }
 
+      if (type === 'RETRY' || type === 'MANUAL_SETTLE') {
+        if (isTransferInFlight(transaction)) {
+          return NextResponse.json(
+            { error: 'This cashback is being sent right now. Try again in a few minutes.' },
+            { status: 409 }
+          );
+        }
+        if (type === 'RETRY' && transaction.status === 'SKIPPED') {
+          return NextResponse.json({ error: 'Skipped cashback cannot be retried.' }, { status: 409 });
+        }
+      }
+
+      // Retrying a cashback the bank may already have paid would pay it twice.
+      const needsCheck = type === 'RETRY' && cashbackNeedsCheck(transaction);
+      if (needsCheck && body.statementChecked !== true) {
+        return NextResponse.json({ error: STATEMENT_CHECK_REQUIRED_ERROR, needsCheck: true }, { status: 409 });
+      }
+
       // One open request per cashback, whatever its type — a retry and a
       // settle-by-FT both awaiting approval could pay the customer twice.
       const cashbackRequest = await createIfNoPendingRequest(
@@ -351,7 +393,7 @@ export async function POST(request: Request) {
               oldTransactionReference: transaction.transactionReference,
               newTransactionReference: newTransactionReference || null,
               ftNumber: ftNumber?.trim() || null,
-              reason,
+              reason: needsCheck ? STATEMENT_CHECKED_PREFIX + reason : reason,
               makerId: user.id
             }
           })
@@ -402,6 +444,23 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Cannot approve your own request' }, { status: 400 });
       }
 
+      if (cashbackRequest.type === 'RETRY') {
+        const cashback = cashbackRequest.cashbackTransaction;
+        if (['COMPLETED', 'SKIPPED'].includes(cashback.status) || isTransferInFlight(cashback)) {
+          return NextResponse.json(
+            { error: `This cashback is ${cashback.status.toLowerCase()}, so it cannot be retried.` },
+            { status: 409 }
+          );
+        }
+        // e.g. a request made before the statement check was required.
+        if (cashbackNeedsCheck(cashback) && !cashbackRequest.reason.startsWith(STATEMENT_CHECKED_PREFIX)) {
+          return NextResponse.json(
+            { error: 'The bank may already have sent this money. Reject this request and ask for a new one after checking the bank statement.' },
+            { status: 409 }
+          );
+        }
+      }
+
       // Claim the request before executing it. Only one of two concurrent
       // approvals can flip PENDING → EXECUTED, so a retry can't transfer twice.
       const claimed = await prisma.cashbackRequest.updateMany({
@@ -421,7 +480,7 @@ export async function POST(request: Request) {
           });
         } else if (cashbackRequest.type === 'RETRY') {
           // Trigger actual execution using the refund API
-          await executeTransferForTransaction(cashbackRequest.cashbackTransactionId);
+          await retryCashbackTransfer(cashbackRequest.cashbackTransactionId);
         } else if (cashbackRequest.type === 'MANUAL_SETTLE') {
           // The FT on the bank receipt is the evidence that the credit landed —
           // record it and close the cashback out without calling the provider.
@@ -540,9 +599,10 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'No cashback transactions specified' }, { status: 400 });
       }
 
-      // Update transactions to PENDING for retry, excluding already-rewarded ones
+      // Update transactions to PENDING for retry. Only FAILED ones: a PROCESSING
+      // cashback may already have been paid.
       const updated = await prisma.cashbackTransaction.updateMany({
-        where: { id: { in: cashbackIds }, NOT: { status: 'COMPLETED' } },
+        where: { id: { in: cashbackIds }, status: 'FAILED' },
         data: { status: 'PENDING' }
       });
 

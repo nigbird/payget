@@ -11,6 +11,7 @@ import {
 import { appendCashbackLog, getOrCreateCashbackConfig } from "./service"
 import { getCashbackTransferProvider } from "./transfer-provider"
 import type { CashbackEvaluationResult } from "./types"
+import { isTransferInFlight } from "@/lib/transfer-outcome"
 
 function normalizeAccount(value: string | null | undefined): string | null {
   if (!value?.trim()) return null
@@ -322,8 +323,28 @@ export async function completeCashbackWithLateAccount(paymentTransactionId: stri
 }
 
 /**
+ * Sends a cashback again after an approved retry request. Claims the row first
+ * so two retries, or a retry and a running transfer, can't both send. The
+ * caller must already have required a bank statement check where
+ * needsStatementCheck (lib/transfer-outcome.ts) asks for one.
+ */
+export async function retryCashbackTransfer(cashbackTransactionId: string) {
+  const row = await prisma.cashbackTransaction.findUniqueOrThrow({ where: { id: cashbackTransactionId } })
+  if (row.status === "COMPLETED" || row.status === "SKIPPED" || isTransferInFlight(row)) {
+    throw new Error(`Cashback ${cashbackTransactionId} can't be retried while ${row.status}`)
+  }
+  const claimed = await prisma.cashbackTransaction.updateMany({
+    where: { id: row.id, status: row.status, updatedAt: row.updatedAt },
+    data: { status: "PROCESSING", failureReason: null, processedAt: null },
+  })
+  if (claimed.count === 0) throw new Error(`Cashback ${cashbackTransactionId} changed while being retried`)
+  return executeTransferForTransaction(row.id)
+}
+
+/**
  * Execute the actual transfer for an existing cashback transaction record.
- * Used for both initial processing and retries.
+ * The caller must just have set the row to PROCESSING. When the bank doesn't
+ * clearly pay or refuse, it stays PROCESSING (see lib/transfer-outcome.ts).
  */
 export async function executeTransferForTransaction(cashbackTransactionId: string) {
   const cashbackTx = await prisma.cashbackTransaction.findUnique({
@@ -334,7 +355,7 @@ export async function executeTransferForTransaction(cashbackTransactionId: strin
     throw new Error(`Cashback transaction not found: ${cashbackTransactionId}`)
   }
 
-  if (cashbackTx.status === "COMPLETED") {
+  if (cashbackTx.status !== "PROCESSING") {
     return cashbackTx
   }
 
@@ -396,6 +417,26 @@ export async function executeTransferForTransaction(cashbackTransactionId: strin
       cashbackAmount: cashbackTx.cashbackAmount,
     })
 
+    if (!transfer.success && transfer.unconfirmed) {
+      const reason = transfer.error ?? "The bank did not confirm the transfer."
+      const unconfirmed = await prisma.cashbackTransaction.update({
+        where: { id: cashbackTx.id },
+        data: { failureReason: reason, subsidiaryAccount },
+      })
+      await appendCashbackLog(cashbackTx.id, "ERROR", "Cashback transfer unconfirmed — check the bank statement", {
+        error: reason,
+      })
+      await writeAuditLog({
+        request: new Request("http://localhost/internal/cashback"),
+        userId: null,
+        action: "CASHBACK_UNCONFIRMED",
+        entityType: "CASHBACK_TRANSACTION",
+        entityId: cashbackTx.id,
+        newValue: { paymentTransactionId: cashbackTx.paymentTransactionId, failureReason: reason },
+      })
+      return unconfirmed
+    }
+
     if (!transfer.success) {
       const failed = await prisma.cashbackTransaction.update({
         where: { id: cashbackTx.id },
@@ -424,6 +465,7 @@ export async function executeTransferForTransaction(cashbackTransactionId: strin
       where: { id: cashbackTx.id },
       data: {
         status: "COMPLETED",
+        failureReason: null,
         providerDebitRef: transfer.debitRef ?? null,
         providerCreditRef: transfer.creditRef ?? null,
         subsidiaryAccount,
@@ -463,16 +505,15 @@ export async function executeTransferForTransaction(cashbackTransactionId: strin
 
     return completed
   } catch (error: unknown) {
+    // Something of ours failed after the bank was called, so the money may have
+    // moved. Never turn that into FAILED, and never touch a recorded outcome.
     const message = error instanceof Error ? error.message : "Unknown error"
-    const failed = await prisma.cashbackTransaction.update({
-      where: { id: cashbackTx.id },
-      data: {
-        status: "FAILED",
-        failureReason: message,
-        processedAt: new Date(),
-      },
+    console.error(`[cashback] Could not record the result of ${cashbackTx.id}:`, error)
+    await prisma.cashbackTransaction.updateMany({
+      where: { id: cashbackTx.id, status: "PROCESSING" },
+      data: { failureReason: "The transfer result could not be recorded." },
     })
     await appendCashbackLog(cashbackTx.id, "ERROR", "Cashback processing exception", { message })
-    return failed
+    return prisma.cashbackTransaction.findUnique({ where: { id: cashbackTx.id } })
   }
 }

@@ -16,6 +16,12 @@ export type CashbackTransferRequest = {
 
 export type CashbackTransferResult = {
   success: boolean
+  /**
+   * Set on a failure where the money may have moved anyway: the bank's reply
+   * was lost or didn't clearly refuse. Never retry one without checking the
+   * bank statement (see lib/transfer-outcome.ts).
+   */
+  unconfirmed?: boolean
   debitRef?: string
   creditRef?: string
   error?: string

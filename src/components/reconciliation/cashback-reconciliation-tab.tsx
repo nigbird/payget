@@ -32,6 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
@@ -69,6 +70,8 @@ type CashbackReconciliationItem = {
   categoryName: string | null
   status: string
   retryCount: number
+  /** The bank may already have paid this; its statement must be checked first. */
+  needsCheck: boolean
   failureReason: string | null
   skipReason: string | null
   subsidiaryAccountNumber: string | null
@@ -191,6 +194,7 @@ function MetricCard({
 
 function StatusBadge({ status }: { status: string }) {
   const statusConfig = {
+    UNCONFIRMED: { label: 'Unconfirmed', variant: 'bg-amber-100 text-amber-800 border-amber-300' },
     PENDING: { label: 'Pending', variant: 'bg-amber-50 text-amber-700 border-amber-200' },
     PROCESSING: { label: 'Processing', variant: 'bg-blue-50 text-blue-700 border-blue-200' },
     COMPLETED: { label: 'Completed', variant: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -258,6 +262,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
   const [newTransactionReference, setNewTransactionReference] = useState('')
   const [ftNumber, setFtNumber] = useState('')
   const [requestReason, setRequestReason] = useState('')
+  const [statementChecked, setStatementChecked] = useState(false)
   const [requestComments, setRequestComments] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [approvingRequestId, setApprovingRequestId] = useState<string | null>(null)
@@ -280,7 +285,8 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
   const canExport = userRole === 'ADMIN' || userPermissions.includes('cashback.reconciliation.export')
   const canManage = userRole === 'ADMIN' || userPermissions.includes('cashback.reconciliation.manage')
   const selectedItemHasPending = !!selectedItem?.requests?.some((r) => r.status === 'PENDING')
-  const canCreateRequest = canRetry && selectedItem?.status === 'FAILED' && !selectedItemHasPending
+  const canCreateRequest = canRetry && (selectedItem?.status === 'FAILED' || selectedItem?.needsCheck) && !selectedItemHasPending
+  const retryNeedsCheck = requestType === 'RETRY' && !!selectedItem?.needsCheck
 
   // Get merchants for the dropdown from API
   const uniqueMerchants = allMerchants.map(m => m.name).sort()
@@ -336,6 +342,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
           categoryName: tx.category?.name,
           status: tx.status,
           retryCount: tx.retryCount || 0,
+          needsCheck: !!tx.needsCheck,
           failureReason: tx.failureReason,
           skipReason: tx.skipReason,
           subsidiaryAccountNumber: tx.subsidiaryAccount ?? null,
@@ -427,7 +434,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
           i.category?.name || '',
           i.cashbackPercent,
           i.cashbackAmount,
-          i.status,
+          i.needsCheck ? 'UNCONFIRMED' : i.status,
           i.providerCreditRef || '',
           i.providerDebitRef || '',
           i.failureReason || i.skipReason || '',
@@ -472,6 +479,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
   const handleCreateRequest = async () => {
     if (!selectedItem || !requestReason) return
     if (requestType === 'MANUAL_SETTLE' && !ftNumber.trim()) return
+    if (retryNeedsCheck && !statementChecked) return
 
     setIsSubmitting(true)
     try {
@@ -486,7 +494,8 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
           cashbackTransactionId: selectedItem.id,
           newTransactionReference: requestType === 'REFERENCE_UPDATE' ? newTransactionReference : null,
           ftNumber: requestType === 'MANUAL_SETTLE' ? ftNumber.trim() : null,
-          reason: requestReason
+          reason: requestReason,
+          statementChecked: retryNeedsCheck && statementChecked
         })
       })
 
@@ -730,6 +739,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
                         <SelectItem value='ALL'>All Status</SelectItem>
                         <SelectItem value='PENDING'>Pending</SelectItem>
                         <SelectItem value='PROCESSING'>Processing</SelectItem>
+                        <SelectItem value='UNCONFIRMED'>Unconfirmed</SelectItem>
                         <SelectItem value='COMPLETED'>Completed</SelectItem>
                         <SelectItem value='FAILED'>Failed</SelectItem>
                         <SelectItem value='SKIPPED'>Skipped</SelectItem>
@@ -842,7 +852,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
                                 {item.cashbackAmount.toLocaleString()} ETB
                               </TableCell>
                               <TableCell>
-                                <StatusBadge status={item.status} />
+                                <StatusBadge status={item.needsCheck ? 'UNCONFIRMED' : item.status} />
                               </TableCell>
                               <TableCell>
                                 {item.requests && item.requests.length > 0 ? (
@@ -1068,7 +1078,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
               <div>
                 <div className='flex items-center justify-between'>
                   <div className='text-xs font-semibold text-slate-500 uppercase tracking-wide'>Current Status</div>
-                  <StatusBadge status={selectedItem.status} />
+                  <StatusBadge status={selectedItem.needsCheck ? 'UNCONFIRMED' : selectedItem.status} />
                 </div>
                 {selectedItem.failureReason && (
                   <div className='mt-3 rounded-[18px] border border-rose-200 bg-rose-50 p-4'>
@@ -1184,6 +1194,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
                         onClick={() => {
                           setSelectedItem(selectedItem)
                           setRequestType('RETRY')
+                          setStatementChecked(false)
                         }}
                       >
                         <RotateCcw className='mr-2 h-4 w-4' />
@@ -1214,6 +1225,21 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
                             </SelectContent>
                           </Select>
                         </div>
+                        {retryNeedsCheck && (
+                          <div className='stack-y-2 rounded-[18px] border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900'>
+                            <p>
+                              The bank may already have paid this cashback. Check the bank statement first.
+                              If it is there, choose Settle by FT instead.
+                            </p>
+                            <label className='flex items-start gap-2'>
+                              <Checkbox
+                                checked={statementChecked}
+                                onCheckedChange={(v) => setStatementChecked(v === true)}
+                              />
+                              I checked the statement and this money was not sent.
+                            </label>
+                          </div>
+                        )}
                         {requestType === 'REFERENCE_UPDATE' && (
                           <div className='stack-y-2'>
                             <Label>New Transaction Reference</Label>
@@ -1257,7 +1283,7 @@ export function CashbackReconciliationTab({ embedded = false }: { embedded?: boo
                         </Button>
                         <Button
                           onClick={handleCreateRequest}
-                          disabled={isSubmitting || !requestReason}
+                          disabled={isSubmitting || !requestReason || (retryNeedsCheck && !statementChecked)}
                         >
                           {isSubmitting ? <RefreshCw className='h-4 w-4 animate-spin mr-2' /> : <Send className='h-4 w-4 mr-2' />}
                           Submit Request

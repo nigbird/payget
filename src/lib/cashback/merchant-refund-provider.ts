@@ -1,5 +1,7 @@
 import { safeJsonParse } from "@/lib/json-utils"
 import { maskAccount } from "@/lib/utils"
+import { isMoneyMovedFailure } from "@/lib/provider-outcome"
+import { TRANSFER_TIMEOUT_MS } from "@/lib/transfer-outcome"
 import type { CashbackTransferProvider, CashbackTransferRequest, CashbackTransferResult } from "./transfer-provider"
 
 export type MerchantRefundResponse = {
@@ -25,6 +27,36 @@ function normalizeAccount(value: string | null | undefined): string | null {
   if (!value?.trim()) return null
   const digits = value.replace(/\D/g, "")
   return digits || null
+}
+
+/** Network errors raised before the request reached the bank, so nothing was sent. */
+const NOT_SENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+])
+
+function wasNeverSent(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } } | null)?.cause
+  if (!cause) return false
+  // A host with several addresses reports one error per address tried.
+  if (cause.errors?.length) return cause.errors.every((e) => NOT_SENT_CODES.has(e.code ?? ""))
+  return NOT_SENT_CODES.has(cause.code ?? "")
+}
+
+const REFUSED_STATUSES = new Set(["failed", "failure", "fail", "error", "declined", "rejected"])
+
+/**
+ * True only when the reply clearly says the transfer was refused. Server errors
+ * and anything unrecognised don't count: the bank may have posted the transfer.
+ */
+function isClearRefusal(httpStatus: number, status: string, message: string | undefined): boolean {
+  if (httpStatus >= 500 || httpStatus === 408 || httpStatus === 409) return false
+  if (isMoneyMovedFailure(message)) return false
+  return httpStatus >= 400 ? status !== "success" : REFUSED_STATUSES.has(status)
 }
 
 function resolveConfig(): MerchantRefundProviderConfig | null {
@@ -90,6 +122,7 @@ export class MerchantRefundTransferProvider implements CashbackTransferProvider 
           Authorization: `Basic ${auth}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
       })
 
       const text = await response.text()
@@ -100,7 +133,8 @@ export class MerchantRefundTransferProvider implements CashbackTransferProvider 
       } catch {
         return {
           success: false,
-          error: `Invalid refund provider response (${response.status}).`,
+          unconfirmed: true,
+          error: `The bank's reply could not be read (HTTP ${response.status}).`,
         }
       }
 
@@ -118,15 +152,21 @@ export class MerchantRefundTransferProvider implements CashbackTransferProvider 
 
       const message =
         data.message?.trim() ||
-        (providerStatusCode != null ? `Refund failed with status code ${providerStatusCode}` : "Refund failed.")
+        (providerStatusCode != null
+          ? `The bank returned status code ${providerStatusCode}.`
+          : `The bank gave no reason (HTTP ${response.status}).`)
 
       return {
         success: false,
+        unconfirmed: !isClearRefusal(response.status, status, data.message),
         error: message,
       }
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Refund request failed."
-      return { success: false, error: message }
+      if (wasNeverSent(error)) {
+        return { success: false, error: "Could not connect to the bank. The transfer was not sent." }
+      }
+      console.error("[MerchantRefundProvider] No usable reply:", error)
+      return { success: false, unconfirmed: true, error: "The bank did not reply." }
     }
   }
 }
