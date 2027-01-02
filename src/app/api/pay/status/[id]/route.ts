@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { db } from "@/lib/db"
 import { checkTransactionStatusAtProvider } from "@/lib/provider-encryption"
 import { canReadTransaction } from "@/lib/payer-token"
+import { settleTransaction } from "@/lib/payment-settlement"
 
 // In-memory rate limit: only call provider once per 10s per transaction ID.
 // Prevents hammering the provider on every 3s poll from the customer page.
@@ -60,24 +61,20 @@ export async function GET(
     const resolved = STATUS_MAP[result.paymentStatus]
 
     if (resolved) {
-      await db.updateTransactionStatus(tx.id, resolved)
+      const settlement = await settleTransaction({
+        transactionId: tx.id,
+        status: resolved,
+        ftNumber: result.cbsreference,
+        source: "status_poll",
+        onFtConflict: "omit_column",
+        providerTransactionId: result.transactionId,
+        providerMessage: result.message,
+      })
+      if (settlement.ok) return NextResponse.json({ status: resolved })
 
-      if (result.cbsreference) {
-        await db.updateTransaction(tx.id, {
-          cbsreference: result.cbsreference,
-          userCredentials: {
-            ...tx.userCredentials,
-            cbsreference: result.cbsreference,
-          },
-        })
-      }
-
-      if (resolved === "success") {
-        const { triggerLoyalty } = await import("@/lib/loyalty/processor")
-        triggerLoyalty(tx.id)
-      }
-
-      return NextResponse.json({ status: resolved })
+      // The provider callback got there first — report what it recorded.
+      const latest = await db.getTransactionById(tx.id)
+      return NextResponse.json({ status: latest?.status ?? tx.status })
     }
 
     return NextResponse.json({ status: tx.status })

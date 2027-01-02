@@ -271,10 +271,3 @@ export async function processLoyaltyForSettlement(paymentTransactionId: string) 
     })
   }
 }
-
-/** Fire-and-forget processLoyaltyForSettlement, for the paths that mark a payment paid themselves. */
-export function triggerLoyalty(paymentTransactionId: string) {
-  void processLoyaltyForSettlement(paymentTransactionId).catch((err) => {
-    console.error("[loyalty] Settlement processing failed for tx %s:", paymentTransactionId, err)
-  })
-}

@@ -5,6 +5,8 @@ import crypto from 'crypto';
 import { writeAuditLog } from '@/lib/audit-log';
 import { deliverMerchantCallback } from '@/lib/merchant-callback';
 import { classifyProviderOutcome } from '@/lib/provider-outcome';
+import { prisma } from '@/lib/prisma';
+import { recordLatePayerAccount, runPostSettlementEffects } from '@/lib/payment-settlement';
 
 const TERMINAL_STATUSES = new Set(['success', 'failed']);
 
@@ -206,30 +208,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. TERMINAL STATE PROTECTION: Never modify a transaction that's already in success or failed state
-    if (TERMINAL_STATUSES.has(tx.status)) {
-      await writeAuditLog({
-        request,
-        userId: null,
-        action: "PAYMENT_CALLBACK",
-        entityType: "TRANSACTION",
-        entityId: tx.id,
-        oldValue: { status: tx.status },
-        newValue: {
-          result: "no_op",
-          reason: "TRANSACTION_ALREADY_TERMINAL",
-          currentStatus: tx.status,
-          transactionReference: tx.transactionReference,
-        },
-      });
-
-      // Still return 200 OK to provider to acknowledge receipt
-      return NextResponse.json({ 
-        message: 'Callback received (transaction already in terminal state)' 
-      });
-    }
-
-    // 5. Classify the provider outcome and update the transaction accordingly.
+    // 4. Classify the provider outcome.
     const providerStatusDesc: unknown =
       decryptedData.statusDesc ?? decryptedData.status_desc ?? decryptedData.statusDescription;
 
@@ -253,7 +232,9 @@ export async function POST(request: Request) {
       cbsreference: providerCbsReference,
     });
 
-    if (classification.outcome === "ambiguous") {
+    const alreadyTerminal = TERMINAL_STATUSES.has(tx.status);
+
+    if (classification.outcome === "ambiguous" && !alreadyTerminal) {
       await writeAuditLog({
         request,
         userId: null,
@@ -275,7 +256,9 @@ export async function POST(request: Request) {
     // later corrective callback, and manual FT reconciliation can all still
     // resolve it, none of which is possible once a payment is marked failed.
     let finalStatus: "success" | "failed" | "processing" =
-      classification.outcome === "indeterminate" ? "processing" : classification.outcome;
+      classification.outcome === "indeterminate" || classification.outcome === "ambiguous"
+        ? "processing"
+        : classification.outcome;
 
     let indeterminateReason: string | null =
       classification.outcome === "indeterminate" ? classification.reason : null;
@@ -306,6 +289,38 @@ export async function POST(request: Request) {
 
     const providerCompany: unknown = decryptedData.company ?? "";
 
+    // 5. TERMINAL STATE PROTECTION: Never change the outcome of a transaction
+    // that's already in success or failed state. The customer's status poll often
+    // settles the payment before this callback arrives, but only the callback
+    // carries the payer account, which cashback needs.
+    const acknowledgeAlreadyTerminal = async (currentStatus: string) => {
+      if (finalStatus === "success" && typeof payerAccount === "string" && payerAccount.trim()) {
+        await recordLatePayerAccount(tx.id, payerAccount.trim());
+      }
+
+      await writeAuditLog({
+        request,
+        userId: null,
+        action: "PAYMENT_CALLBACK",
+        entityType: "TRANSACTION",
+        entityId: tx.id,
+        oldValue: { status: currentStatus },
+        newValue: {
+          result: "no_op",
+          reason: "TRANSACTION_ALREADY_TERMINAL",
+          currentStatus,
+          transactionReference: tx.transactionReference,
+        },
+      });
+
+      // Still return 200 OK to provider to acknowledge receipt
+      return NextResponse.json({
+        message: 'Callback received (transaction already in terminal state)'
+      });
+    };
+
+    if (alreadyTerminal) return await acknowledgeAlreadyTerminal(tx.status);
+
     console.log(
       `[CALLBACK] Updating transaction ${tx.id} status to: ${finalStatus} (statusCode: ${String(
         providerStatusCodeRaw
@@ -313,7 +328,6 @@ export async function POST(request: Request) {
     );
 
     const oldStatus = tx.status;
-    await db.updateTransactionStatus(tx.id, finalStatus);
 
     const updatedUserCredentials = {
       ...tx.userCredentials,
@@ -368,34 +382,31 @@ export async function POST(request: Request) {
       }
     }
 
-    await db.updateTransaction(tx.id, {
-      payerAccount: payerAccount,
-      userCredentials: updatedUserCredentials,
-      providerStatusCode:
-        providerStatusCodeRaw === null || providerStatusCodeRaw === undefined
-          ? null
-          : String(providerStatusCodeRaw),
-      providerStatusDesc:
-        typeof providerStatusDesc === "string" && providerStatusDesc.trim()
-          ? providerStatusDesc
-          : null,
-      ...(cbsReferenceForColumn ? { cbsreference: cbsReferenceForColumn } : {}),
+    // Conditional and in one write: if the status poll settles the payment while
+    // this runs, only one of the two pays rewards and notifies the merchant.
+    const claimed = await prisma.transaction.updateMany({
+      where: { id: tx.id, status: { notIn: ["SUCCESS", "FAILED"] } },
+      data: {
+        status: finalStatus === "success" ? "SUCCESS" : finalStatus === "failed" ? "FAILED" : "PROCESSING",
+        payerAccount: payerAccount,
+        userCredentials: updatedUserCredentials,
+        providerStatusCode:
+          providerStatusCodeRaw === null || providerStatusCodeRaw === undefined
+            ? null
+            : String(providerStatusCodeRaw),
+        providerStatusDesc:
+          typeof providerStatusDesc === "string" && providerStatusDesc.trim()
+            ? providerStatusDesc
+            : null,
+        ...(cbsReferenceForColumn ? { cbsreference: cbsReferenceForColumn } : {}),
+      },
     });
-
-    if (finalStatus === "success") {
-      const { processCashbackForSettlement } = await import("@/lib/cashback/processor");
-      void processCashbackForSettlement(tx.id).catch((cashbackErr) => {
-        console.error("[cashback] Settlement processing failed:", cashbackErr);
-      });
-      const { processRewardsForSettlement } = await import("@/lib/rewards/processor");
-      void processRewardsForSettlement(tx.id).catch((rewardErr) => {
-        console.error("[rewards] Settlement processing failed:", rewardErr);
-      });
-      const { processLoyaltyForSettlement } = await import("@/lib/loyalty/processor");
-      void processLoyaltyForSettlement(tx.id).catch((loyaltyErr) => {
-        console.error("[loyalty] Settlement processing failed:", loyaltyErr);
-      });
+    if (claimed.count === 0) {
+      const latest = await db.getTransactionById(tx.id);
+      return await acknowledgeAlreadyTerminal(latest?.status ?? tx.status);
     }
+
+    if (finalStatus === "success") await runPostSettlementEffects(tx.id, "provider_callback");
     
     const merchant = await db.getMerchantByIdLean(tx.merchantId);
     await writeAuditLog({

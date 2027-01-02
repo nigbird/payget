@@ -259,7 +259,8 @@ export async function processCashbackForSettlement(paymentTransactionId: string)
     await appendCashbackLog(failed.id, "ERROR", "Cashback failed — no customer account", {
       customerPhone: customer.phone,
     })
-    return failed
+    // The provider callback may have delivered the account while this ran.
+    return (await completeCashbackWithLateAccount(tx.id)) ?? failed
   }
 
   const cashbackTx = await prisma.cashbackTransaction.create({
@@ -289,6 +290,35 @@ export async function processCashbackForSettlement(paymentTransactionId: string)
   })
 
   return executeTransferForTransaction(cashbackTx.id)
+}
+
+/**
+ * Pays a cashback that failed only because the payer account wasn't known yet,
+ * once the provider callback has supplied it. No transfer was ever sent for
+ * such a row (it has no customer account), so this can't pay twice. Rows with
+ * a pending maker/checker request are left to the operators.
+ */
+export async function completeCashbackWithLateAccount(paymentTransactionId: string) {
+  const tx = await db.getTransactionById(paymentTransactionId)
+  // See resolveCustomerAccount: an external credit's payer account can't be credited.
+  if (!tx || tx.status !== "success" || tx.origin === "EXTERNAL") return null
+  const account = normalizeAccount(tx.payerAccount)
+  if (!account) return null
+
+  const claimed = await prisma.cashbackTransaction.updateMany({
+    where: {
+      paymentTransactionId,
+      status: "FAILED",
+      customerAccount: null,
+      requests: { none: { status: "PENDING" } },
+    },
+    data: { status: "PROCESSING", customerAccount: account, failureReason: null, processedAt: null },
+  })
+  if (claimed.count === 0) return null
+
+  const row = await prisma.cashbackTransaction.findUniqueOrThrow({ where: { paymentTransactionId } })
+  await appendCashbackLog(row.id, "INFO", "Customer account received from payment callback")
+  return executeTransferForTransaction(row.id)
 }
 
 /**

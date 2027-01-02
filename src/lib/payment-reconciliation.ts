@@ -1,7 +1,7 @@
 
 import { db, type Transaction } from "@/lib/db";
 import { writeAuditLog } from "./audit-log";
-import { prisma } from "@/lib/prisma";
+import { settleTransaction } from "@/lib/payment-settlement";
 import { checkTransactionStatusAtProvider } from "@/lib/provider-encryption";
 
 /**
@@ -111,9 +111,11 @@ async function reconcileSingleTransaction(
   }
 
   let providerStatus: "success" | "failed" | null = null
+  let provider: { cbsreference: string; transactionId: string; message: string } | null = null
   try {
     const result = await checkTransactionStatusAtProvider(freshTx.transactionReference, sharedSecret)
     if (result.ok) {
+      provider = result
       if (result.paymentStatus === "PAID") providerStatus = "success"
       else if (result.paymentStatus === "NOT_PAID") providerStatus = "failed"
     }
@@ -138,10 +140,23 @@ async function reconcileSingleTransaction(
   }
 
   if (!dryRun) {
-    await db.updateTransactionStatus(freshTx.id, providerStatus)
-    if (providerStatus === "success") {
-      const { triggerLoyalty } = await import("@/lib/loyalty/processor")
-      triggerLoyalty(freshTx.id)
+    const settlement = await settleTransaction({
+      transactionId: freshTx.id,
+      status: providerStatus,
+      ftNumber: provider?.cbsreference,
+      source: "status_poll",
+      onFtConflict: "omit_column",
+      providerTransactionId: provider?.transactionId,
+      providerMessage: provider?.message,
+    })
+    if (!settlement.ok) {
+      return {
+        transactionId: tx.id,
+        transactionReference: tx.transactionReference,
+        previousStatus: tx.status,
+        action: "no_op",
+        reason: "TRANSACTION_ALREADY_TERMINAL",
+      }
     }
   }
 

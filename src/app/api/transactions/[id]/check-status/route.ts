@@ -4,6 +4,7 @@ import { requireAuthUser, userHasPermission } from "@/lib/request-auth"
 import { requireCsrf } from "@/lib/request-security"
 import { checkTransactionStatusAtProvider } from "@/lib/provider-encryption"
 import { writeAuditLog } from "@/lib/audit-log"
+import { settleTransaction } from "@/lib/payment-settlement"
 
 const PROVIDER_STATUS_TO_INTERNAL = {
   PAID: "success",
@@ -118,26 +119,26 @@ export async function POST(
 
     // Only update if provider returned a terminal state and local is not already terminal
     const TERMINAL = new Set(["success", "failed"])
-    if (internalStatus && !TERMINAL.has(tx.status)) {
-      await db.updateTransactionStatus(tx.id, internalStatus)
+    const settlement =
+      internalStatus && !TERMINAL.has(tx.status)
+        ? await settleTransaction({
+            transactionId: tx.id,
+            status: internalStatus,
+            ftNumber: statusResult.cbsreference,
+            source: "admin_status_check",
+            onFtConflict: "omit_column",
+            providerTransactionId: statusResult.transactionId,
+            providerMessage: statusResult.message,
+          })
+        : null
+    // Not ours to settle: no outcome yet, or another path already recorded one.
+    const localStatus = settlement?.ok
+      ? internalStatus
+      : settlement
+        ? (await db.getTransactionById(tx.id))?.status ?? tx.status
+        : tx.status
 
-      // Persist the FT number (cbsreference) into both the column (searchable,
-      // unique) and userCredentials so receipt generation can find it
-      if (statusResult.cbsreference) {
-        await db.updateTransaction(tx.id, {
-          cbsreference: statusResult.cbsreference,
-          userCredentials: {
-            ...tx.userCredentials,
-            cbsreference: statusResult.cbsreference,
-          },
-        })
-      }
-
-      if (internalStatus === "success") {
-        const { triggerLoyalty } = await import("@/lib/loyalty/processor")
-        triggerLoyalty(tx.id)
-      }
-
+    if (settlement?.ok) {
       await writeAuditLog({
         request,
         userId: actorUserId,
@@ -162,9 +163,9 @@ export async function POST(
         entityId: tx.id,
         newValue: {
           result: "success",
-          status: tx.status,
+          status: localStatus,
           providerPaymentStatus: statusResult.paymentStatus,
-          noUpdate: !internalStatus || TERMINAL.has(tx.status),
+          noUpdate: true,
         },
       })
     }
@@ -177,7 +178,7 @@ export async function POST(
       cbsreference: statusResult.cbsreference,
       message: statusResult.message,
       updatedAt: statusResult.updatedAt,
-      localStatus: internalStatus ?? tx.status,
+      localStatus,
     })
   } catch (error) {
     console.error("Transaction status check error:", error)
